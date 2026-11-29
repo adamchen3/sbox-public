@@ -1,11 +1,10 @@
-using Sandbox.Engine;
 using Sandbox.Mounting;
 using System.Threading;
 
 namespace Sandbox.TextureLoader;
 
 /// <summary>
-/// Loads a thumbnail of an entity or something
+/// Loads runtime resource previews for <c>thumb:</c> texture requests.
 /// </summary>
 internal static class ThumbLoader
 {
@@ -54,15 +53,14 @@ internal static class ThumbLoader
 				var loader = MountUtility.FindLoader( filename );
 				if ( loader is null ) return;
 
-				// check to see if there's a pre-generated thumb in the mount
-				var imageFile = $"{loader.RelativePath}.png";
-				if ( loader.Mount.ThumbsFileSystem is { } fs && fs.FileExists( imageFile ) )
+				// check to see if there's a pre-generated thumb in the mount, compiled when the mount was built and named by a hash of its path
+				var thumbHash = loader.RelativePath.Replace( '\\', '/' ).ToLowerInvariant().Md5()[..16];
+				if ( loader.Mount.ThumbsFileSystem is { } fs && fs.FileExists( $"{thumbHash}.vtex_c" ) )
 				{
-					using var bitmap = Bitmap.CreateFromBytes( await fs.ReadAllBytesAsync( imageFile ) );
+					var compiled = await Texture.LoadAsync( $"{loader.Mount.Ident}/thumbs/{thumbHash}.vtex", false );
 					if ( ct.IsCancellationRequested ) return;
 
-					using var texture = bitmap.ToTexture();
-					placeholder.CopyFrom( texture );
+					placeholder.CopyFrom( compiled );
 					return;
 				}
 
@@ -87,7 +85,10 @@ internal static class ThumbLoader
 			//
 			// if it looks like a package, try to load the thumb from there
 			//
-			if ( filename.Count( x => x == '/' || x == '\\' ) == 0 && filename.Count( '.' ) == 1 && Package.TryParseIdentParts( filename, out var ident ) )
+			var compiledPath = filename.EndsWith( "_c" ) ? filename : $"{filename}_c";
+			if ( filename.Count( x => x == '/' || x == '\\' ) == 0 && filename.Count( '.' ) == 1
+				&& !(compiledPath.EndsWith( ".vmdl_c", StringComparison.OrdinalIgnoreCase ) && FileSystem.Mounted.FileExists( compiledPath ))
+				&& Package.TryParseIdentParts( filename, out var ident ) )
 			{
 				var packageInfo = await Package.FetchAsync( $"{ident.org}.{ident.package}", true );
 				if ( packageInfo == null || ct.IsCancellationRequested ) return;
@@ -106,7 +107,6 @@ internal static class ThumbLoader
 
 			if ( ct.IsCancellationRequested ) return;
 
-			var compiledPath = filename.EndsWith( "_c" ) ? filename : $"{filename}_c";
 			var imagePath = $"{compiledPath}.t.png";
 			if ( FileSystem.Mounted.FileExists( imagePath ) )
 			{
@@ -118,25 +118,14 @@ internal static class ThumbLoader
 				return;
 			}
 
-			// The editor owns its authored preview overrides and their invalidation.
-			if ( IToolsDll.Current is { } tools )
-			{
-				using var preview = await tools.GetThumbnail( filename );
-				if ( ct.IsCancellationRequested ) return;
-				if ( preview is not null )
-				{
-					using var resized = preview.Resize( 256, 256 );
-					using var texture = resized.ToTexture();
-					placeholder.CopyFrom( texture );
-					return;
-				}
-			}
-
 			var cache = new ThumbnailCache( filename );
-			using var cached = cache.Load();
+			using var cached = await Task.Run( cache.LoadBitmap, ct );
+			if ( ct.IsCancellationRequested ) return;
+
 			if ( cached is not null )
 			{
-				placeholder.CopyFrom( cached );
+				using var texture = cached.ToTexture();
+				placeholder.CopyFrom( texture );
 				return;
 			}
 

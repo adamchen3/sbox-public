@@ -16,6 +16,8 @@
     "EnableMcpCommunication": true
   },
   "Metadata": {
-    "PrimaryAsset": "maps/flatgrass/flatgrass.scene"
+    "WorkshopId": 3819030036,
+    "PrimaryAsset": "maps/flatgrass/flatgrass.scene",
+    "ParentPackage": "facepunch.sandbox"
   }
 }

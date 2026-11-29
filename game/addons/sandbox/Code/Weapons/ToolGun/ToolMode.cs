@@ -1,7 +1,11 @@
 ﻿public abstract partial class ToolMode : Component, IToolInfo
 {
 	public Toolgun Toolgun => GetComponent<Toolgun>();
-	public Player Player => GetComponentInParent<Player>();
+
+	/// <summary>
+	/// The player carrying this toolgun, including while the gun is holstered.
+	/// </summary>
+	public Player Player => GetComponentInParent<Player>( true );
 
 	/// <summary>
 	/// The mode should set this true or false in OnControl to indicate if the current state is valid for performing actions.
@@ -17,7 +21,25 @@
 	/// <summary>
 	/// Display name for the tool, defaults to the TypeDescription title.
 	/// </summary>
-	public virtual string Name => Game.Language.GetPhrase( (TypeDescription?.Title ?? GetType().Name).TrimStart( '#' ) );
+	public virtual string Name => Game.Language.GetPhrase( NameToken );
+
+	string _nameTitle, _nameToken;
+
+	// The HUD reads the name every frame, so the trimmed token is kept until the title changes
+	string NameToken
+	{
+		get
+		{
+			var title = TypeDescription?.Title ?? GetType().Name;
+			if ( !ReferenceEquals( title, _nameTitle ) )
+			{
+				_nameTitle = title;
+				_nameToken = title.TrimStart( '#' );
+			}
+
+			return _nameToken;
+		}
+	}
 
 	/// <summary>
 	/// Description of what this tool does.
@@ -71,17 +93,25 @@
 	{
 		get
 		{
-			if ( !string.IsNullOrEmpty( PrimaryAction ) ) yield return new( PrimaryAction, ["attack1"] );
-			if ( !string.IsNullOrEmpty( UsePrimaryAction ) ) yield return new( UsePrimaryAction, ["use", "attack1"] );
-			if ( !string.IsNullOrEmpty( SecondaryAction ) ) yield return new( SecondaryAction, ["attack2"] );
-			if ( !string.IsNullOrEmpty( ReloadAction ) ) yield return new( ReloadAction, ["reload"] );
-			if ( !string.IsNullOrEmpty( ReloadSecondaryAction ) ) yield return new( ReloadSecondaryAction, ["reload", "attack2"] );
-			if ( !string.IsNullOrEmpty( SnapAction ) ) yield return new( SnapAction, ["snap"] );
-			if ( !string.IsNullOrEmpty( MenuAction ) ) yield return new( MenuAction, ["ToolMenu"] );
+			if ( !string.IsNullOrEmpty( PrimaryAction ) ) yield return new( PrimaryAction, PrimaryKeys );
+			if ( !string.IsNullOrEmpty( UsePrimaryAction ) ) yield return new( UsePrimaryAction, UsePrimaryKeys );
+			if ( !string.IsNullOrEmpty( SecondaryAction ) ) yield return new( SecondaryAction, SecondaryKeys );
+			if ( !string.IsNullOrEmpty( ReloadAction ) ) yield return new( ReloadAction, ReloadKeys );
+			if ( !string.IsNullOrEmpty( ReloadSecondaryAction ) ) yield return new( ReloadSecondaryAction, ReloadSecondaryKeys );
+			if ( !string.IsNullOrEmpty( SnapAction ) ) yield return new( SnapAction, SnapKeys );
+			if ( !string.IsNullOrEmpty( MenuAction ) ) yield return new( MenuAction, MenuKeys );
 
 			foreach ( var hint in ExtraHints ) yield return hint;
 		}
 	}
+
+	static readonly string[] PrimaryKeys = ["attack1"];
+	static readonly string[] UsePrimaryKeys = ["use", "attack1"];
+	static readonly string[] SecondaryKeys = ["attack2"];
+	static readonly string[] ReloadKeys = ["reload"];
+	static readonly string[] ReloadSecondaryKeys = ["reload", "attack2"];
+	static readonly string[] SnapKeys = ["snap"];
+	static readonly string[] MenuKeys = ["ToolMenu"];
 
 	protected virtual IEnumerable<ToolHint> ExtraHints => [];
 
@@ -89,7 +119,11 @@
 	/// Tags that TraceSelect will ignore. Override per-tool to filter out specific objects.
 	/// Defaults to "player" so tools cannot target players.
 	/// </summary>
-	public virtual IEnumerable<string> TraceIgnoreTags => ["player"];
+	public virtual IEnumerable<string> TraceIgnoreTags => IgnorePlayerTags;
+
+	// Shared so traces every frame don't allocate a new collection
+	protected static readonly string[] IgnorePlayerTags = ["player"];
+	protected static readonly string[] IgnoreConstraintTags = ["constraint", "collision"];
 
 	/// <summary>
 	/// When true, TraceSelect will also hit hitboxes.
@@ -173,6 +207,10 @@
 	/// Fire <see cref="IToolActionEvents.OnToolAction"/> at the top of the host RPC that carries out an action,
 	/// so listeners can refuse it where it counts. Returns true if the action should proceed, false if cancelled.
 	/// </summary>
+	protected static bool CanTarget( GameObject go ) => !go.IsValid() || go.HasAccess( Rpc.Caller );
+
+	protected static bool CanTarget( SelectionPoint point ) => CanTarget( point.GameObject );
+
 	protected bool FireToolAction( ToolInput input )
 	{
 		_createdObjects.Clear();
@@ -319,14 +357,21 @@
 	[Rpc.Owner]
 	protected void CheckContraptionStats( GameObject anchor )
 	{
-		var builder = new LinkedGameObjectBuilder();
+		var builder = new LinkedGameObjectBuilder { ComponentSnapshot = new() };
 		builder.AddConnected( anchor );
 
-		var wheels = builder.Objects.Sum( o => o.GetComponentsInChildren<WheelEntity>().Count() );
-		var thrusters = builder.Objects.Sum( o => o.GetComponentsInChildren<ThrusterEntity>().Count() );
-		var hoverballs = builder.Objects.Sum( o => o.GetComponentsInChildren<HoverballEntity>().Count() );
-		var constraints = builder.Objects.Sum( o => o.GetComponentsInChildren<ConstraintCleanup>().Count() );
-		var chairs = builder.Objects.Sum( o => o.GetComponentsInChildren<BaseChair>().Count() );
+		int wheels = 0, thrusters = 0, hoverballs = 0, constraints = 0, chairs = 0;
+		foreach ( var component in builder.ComponentSnapshot )
+		{
+			switch ( component )
+			{
+				case WheelEntity: wheels++; break;
+				case ThrusterEntity: thrusters++; break;
+				case HoverballEntity: hoverballs++; break;
+				case ConstraintCleanup: constraints++; break;
+				case BaseChair: chairs++; break;
+			}
+		}
 
 		Sandbox.Services.Stats.Increment( "tool.constraint.create", 1 );
 		Sandbox.Services.Stats.SetValue( "tool.contraption.wheel", wheels );

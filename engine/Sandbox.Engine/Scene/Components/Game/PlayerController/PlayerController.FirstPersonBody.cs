@@ -6,6 +6,7 @@ public sealed partial class PlayerController
 	BoneCollection.Bone _firstPersonChest;
 	BoneCollection.Bone _firstPersonNeck;
 	bool _firstPersonShowArms;
+	bool[] _firstPersonUpperBody;
 	readonly Dictionary<ModelRenderer, FirstPersonBodyCopy> _firstPersonBodyCopies = new();
 	readonly Dictionary<ModelRenderer, FirstPersonBodyCopy> _firstPersonShadowCopies = new();
 	readonly HashSet<GameObject> _firstPersonHiddenAttachments = new();
@@ -24,6 +25,11 @@ public sealed partial class PlayerController
 			var bones = _firstPersonBodyModel.Bones;
 			_firstPersonChest = bones.GetBone( "spine_2" );
 			_firstPersonNeck = bones.GetBone( "neck_0" ) ?? bones.GetBone( "neck_1" ) ?? bones.GetBone( "head" );
+
+			// Walking every bone's parents with name compares each frame is slow, the answer only changes with the model
+			_firstPersonUpperBody = new bool[bones.AllBones.Count];
+			for ( int i = 0; i < _firstPersonUpperBody.Length; i++ )
+				_firstPersonUpperBody[i] = WalkFirstPersonUpperBody( bones.AllBones[i] );
 		}
 
 		return FirstPersonHiddenRoot is not null;
@@ -105,10 +111,10 @@ public sealed partial class PlayerController
 			if ( source is SceneModel sourceModel && target is SceneModel targetModel )
 			{
 				sourceModel.GetBoneWorldTransforms( copy.Bones );
-				for ( int i = 0; i < copy.Bones.Length; i++ )
-					targetModel.SetBoneWorldTransform( i, copy.Bones[i] );
+				targetModel.SetBoneWorldTransforms( copy.Bones );
 
-				for ( int i = 0; i < source.Model.MorphCount; i++ )
+				var morphs = source.Model.MorphCount;
+				for ( int i = 0; i < morphs; i++ )
 					targetModel.Morphs.Set( i, sourceModel.Morphs.Get( i ), 0 );
 			}
 
@@ -118,6 +124,14 @@ public sealed partial class PlayerController
 	}
 
 	bool IsFirstPersonUpperBodyBone( BoneCollection.Bone bone )
+	{
+		if ( bone is null ) return false;
+		if ( _firstPersonUpperBody is { } upper && bone.Index >= 0 && bone.Index < upper.Length && _firstPersonBodyModel.Bones.AllBones[bone.Index] == bone )
+			return upper[bone.Index];
+		return WalkFirstPersonUpperBody( bone );
+	}
+
+	bool WalkFirstPersonUpperBody( BoneCollection.Bone bone )
 	{
 		var root = FirstPersonHiddenRoot;
 		for ( ; bone is not null; bone = bone.Parent )
@@ -280,10 +294,12 @@ public sealed partial class PlayerController
 				{
 					var (bodyBone, hidden) = copy.BoneMap[i];
 					var bone = mergePreview && bodyBone >= 0 ? preview.Bones[bodyBone] : copy.Bones[i];
-					targetModel.SetBoneWorldTransform( i, hidden ? collapsed : bone );
+					copy.Pose[i] = hidden ? collapsed : bone;
 				}
+				targetModel.SetBoneWorldTransforms( copy.Pose );
 
-				for ( int i = 0; i < source.Model.MorphCount; i++ )
+				var morphs = source.Model.MorphCount;
+				for ( int i = 0; i < morphs; i++ )
 					targetModel.Morphs.Set( i, sourceModel.Morphs.Get( i ), 0 );
 			}
 
@@ -296,6 +312,7 @@ public sealed partial class PlayerController
 	{
 		public SceneObject Object { get; }
 		public Transform[] Bones { get; }
+		public Transform[] Pose { get; }
 		public (int Index, bool Hidden)[] BoneMap { get; }
 		public int? MaterialState { get; set; }
 
@@ -328,6 +345,7 @@ public sealed partial class PlayerController
 			Object.Flags.CastShadows = false;
 			Object.Component = source.Component;
 			Bones = new Transform[source.Model.BoneCount];
+			Pose = new Transform[Bones.Length];
 			BoneMap = new (int, bool)[Bones.Length];
 		}
 	}
