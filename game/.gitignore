@@ -1,5 +1,6 @@
 # Build output
 /bin/
+/core/maps/editor/_bakeresourcecache/
 /benchmark
 /sbox
 /sbox-dev
