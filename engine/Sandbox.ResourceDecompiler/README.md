@@ -20,6 +20,15 @@ From the repository root:
 dotnet run --project engine\Sandbox.ResourceDecompiler\Sandbox.ResourceDecompiler.csproj -- "D:\my-project\Assets"
 ```
 
+To process only `.shader_c` files, regardless of the configured default formats:
+
+```powershell
+dotnet run --project engine\Sandbox.ResourceDecompiler\Sandbox.ResourceDecompiler.csproj -- --shader "D:\my-project\Assets"
+```
+
+`--shader` can also be placed after the directory. Other compiled formats are
+logged as skipped and are not parsed.
+
 Or build and run the executable:
 
 ```powershell
