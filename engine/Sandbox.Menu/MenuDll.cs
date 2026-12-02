@@ -47,7 +47,6 @@ internal sealed partial class MenuDll : IMenuDll
 		if ( !Application.IsEditor )
 		{
 			SteamClient.Init();
-			AccountUpdateTask = AccountInformation.Update();
 		}
 
 		//
@@ -83,7 +82,7 @@ internal sealed partial class MenuDll : IMenuDll
 		// Give the GAM an early init, because we might want to load an assembly before
 		// it's actually initialized properly
 		//
-		Loader = new PackageLoader( "Menu", GetType().Assembly );
+		Loader = new PackageLoader( "Menu", GetType().Assembly ) { MenuMode = true };
 		Loader.HotloadWatch( Game.GameAssembly ); // Sandbox.Game is per instance
 		Loader.OnAfterHotload = () =>
 		{
@@ -135,6 +134,10 @@ internal sealed partial class MenuDll : IMenuDll
 		Game.Cookies = new CookieContainer( "menu" );
 		steamCallbacksReady = true;
 
+		// start log in now we start firing Steam callbacks
+		if ( !Application.IsEditor )
+			AccountUpdateTask = AccountInformation.Update();
+
 		// start listening to backend messages
 		Sandbox.Services.Messaging.OnMessage += OnMessageFromBackend;
 
@@ -160,7 +163,7 @@ internal sealed partial class MenuDll : IMenuDll
 				await LoadResourcesAsync();
 		}
 
-		// The account request has been in flight since Bootstrap, so loading resources hides most of its latency.
+		// The account request has been in flight since the start of Initialize, so loading resources hides most of its latency.
 		if ( AccountUpdateTask is not null )
 		{
 			using var tx = Sandbox.Engine.Bootstrap.StartupTiming?.ScopeTimer( "Menu - Account Update Task" );
@@ -329,6 +332,7 @@ internal sealed partial class MenuDll : IMenuDll
 			Log.Error( e, "Error in PackageLoader tick" );
 		}
 
+		MenuUtility.CheckGameLaunchAuthority();
 		MenuUtility.Tick?.Invoke();
 
 		// Run any pending queue'd mainthread tasks here
@@ -341,7 +345,7 @@ internal sealed partial class MenuDll : IMenuDll
 	{
 		using var _ = EnterScope();
 
-		if ( Input.EscapePressed && IGameInstance.Current is not null && !Application.IsEditor )
+		if ( Input.EscapePressed && !Application.IsEditor )
 		{
 			Input.EscapePressed = false;
 			IModalSystem.Current?.PauseMenu();

@@ -1,11 +1,16 @@
 using NativeEngine;
 using Sandbox.Engine;
 using Sandbox.Mounting;
+using Sandbox.Resources;
+using System.Runtime.CompilerServices;
 
 namespace Sandbox;
 
 public partial class Texture
 {
+	// The same image path can name different files in two caller-supplied filesystems.
+	static readonly ConditionalWeakTable<BaseFileSystem, WeakDictionary<string, Texture>> fileImages = new();
+
 	internal static Texture FromNative( ITexture native )
 	{
 		if ( !native.IsStrongHandleValid() )
@@ -70,6 +75,20 @@ public partial class Texture
 
 		if ( filepath.StartsWith( '/' ) )
 			filepath = filepath[1..];
+
+		if ( filesystem is not null && filesystem != GlobalContext.Current.FileMount && !filepath.Contains( ':' ) && TextureLoader.Image.IsAppropriate( filepath ) )
+		{
+			var cache = fileImages.GetOrCreateValue( filesystem );
+			if ( cache.TryGetValue( filepath, out var cached ) && cached.IsValid() )
+				return cached;
+
+			var image = TryToLoad( filesystem, filepath, warnOnMissing );
+			if ( image is null ) return null;
+
+			image.SetResourceIdentity( filepath, image.native.GetGuid() );
+			cache.Set( filepath, image );
+			return image;
+		}
 
 		if ( Find( filepath ) is Texture existing )
 			return existing;
@@ -184,9 +203,10 @@ public partial class Texture
 				: null;
 		}
 
-		//
-		// Svg Loader
-		//
+		// A thumbnail request may end in an image extension such as .svg or .png.
+		if ( TextureLoader.ThumbLoader.IsAppropriate( filepath ) )
+			return TextureLoader.ThumbLoader.Load( filepath );
+
 		if ( TextureLoader.SvgLoader.IsAppropriate( filepath ) )
 		{
 			return TextureLoader.SvgLoader.Load( filesystem, filepath, warnOnMissing );
@@ -214,15 +234,6 @@ public partial class Texture
 		if ( TextureLoader.ImageDataUri.IsAppropriate( filepath ) )
 		{
 			return TextureLoader.ImageDataUri.Load( filepath, warnOnMissing );
-		}
-
-		//
-		// Thumb loader - before the image loader, which goes by extension and would take a
-		// thumb: of a .png for a file path
-		//
-		if ( TextureLoader.ThumbLoader.IsAppropriate( filepath ) )
-		{
-			return TextureLoader.ThumbLoader.Load( filepath );
 		}
 
 		//

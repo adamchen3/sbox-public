@@ -4,13 +4,16 @@ using static Facepunch.Constants;
 namespace Facepunch.Steps;
 
 /// <summary>
-/// Precompiles a mount addon .sbproj so the client can load it straight from a DLL.
+/// Precompiles a mount project .sbproj so the client can load it straight from a DLL.
 /// Each output folder holds the compiled assembly, the project's <c>Mounts</c> folder, and its <c>Assets</c> folder with compiled assets.
 /// </summary>
 internal class BuildMount
 {
 	/// <summary>Folders copied from the project to the output, and the files of them that aren't (sources of compiled ones).</summary>
 	static readonly (string folderName, string pattern)[] CopiedFolders = [("Assets", "*_c"), ("Mounts", "*_c")];
+
+	/// <summary>Files copied from the project root to the output root.</summary>
+	static readonly string[] CopiedFiles = ["ThirdPartyNotices.txt"];
 
 	readonly string[] projects;
 	readonly string outputRoot;
@@ -31,10 +34,10 @@ internal class BuildMount
 			var gameDir = Path.Combine( rootDir, "game" );
 			var outputDir = Path.GetFullPath( outputRoot ?? Path.Combine( gameDir, "mounts" ) );
 
-			var menuBuildPath = Path.Combine( gameDir, "bin", "managed", OperatingSystem.IsWindows() ? "MenuBuild.exe" : "MenuBuild" );
-			if ( !File.Exists( menuBuildPath ) )
+			var projectBuildPath = Path.Combine( gameDir, "bin", "managed", OperatingSystem.IsWindows() ? "ProjectBuild.exe" : "ProjectBuild" );
+			if ( !File.Exists( projectBuildPath ) )
 			{
-				Log.Error( $"MenuBuild not found at {menuBuildPath} - build managed first" );
+				Log.Error( $"ProjectBuild not found at {projectBuildPath} - build managed first" );
 				return ExitCode.Failure;
 			}
 
@@ -59,7 +62,7 @@ internal class BuildMount
 
 			foreach ( var projectFile in projectFiles )
 			{
-				if ( !Build( menuBuildPath, gameDir, projectFile, outputDir ) )
+				if ( !Build( projectBuildPath, gameDir, projectFile, outputDir ) )
 					return ExitCode.Failure;
 			}
 
@@ -73,7 +76,7 @@ internal class BuildMount
 		}
 	}
 
-	static bool Build( string menuBuildPath, string gameDir, string projectFile, string outputRoot )
+	static bool Build( string projectBuildPath, string gameDir, string projectFile, string outputRoot )
 	{
 		var projectDir = Path.GetDirectoryName( projectFile );
 		var name = Path.GetFileName( projectDir );
@@ -87,7 +90,7 @@ internal class BuildMount
 
 		Directory.CreateDirectory( outputDir );
 
-		if ( !Utility.RunProcess( menuBuildPath, $"--project \"{projectFile}\" --out \"{outputDir}\"", gameDir ) )
+		if ( !Utility.RunProcess( projectBuildPath, $"--project \"{projectFile}\" --out \"{outputDir}\"", gameDir ) )
 		{
 			Log.Error( $"Failed to compile mount '{name}'" );
 			return false;
@@ -109,6 +112,14 @@ internal class BuildMount
 			if ( source is null ) continue;
 
 			CopyDirectory( source, Path.Combine( outputDir, folder ), pattern );
+		}
+
+		foreach ( var file in CopiedFiles )
+		{
+			var source = FindFile( projectDir, file );
+			if ( source is null ) continue;
+
+			File.Copy( source, Path.Combine( outputDir, file ), true );
 		}
 
 		Log.Info( $"Mount '{name}' -> {outputDir}" );
@@ -234,7 +245,6 @@ internal class BuildMount
 				Roots = [new ContentRoot( mod, rootDir, Path.Combine( temp, "state" ) )],
 				ReadOnlyMounts = [.. ContentRoots.Engine( gameDir ).Select( x => (x.Mod, x.Path) )],
 				OutputRoots = new Dictionary<string, string> { ["transient"] = rootDir },
-				OutputFallbacks = new Dictionary<string, string> { ["transient"] = Path.Combine( gameDir, "addons", "menu", "Transients" ) },
 				MaxJobs = ResourceCompiler.DefaultMaxJobs,
 			};
 
@@ -267,6 +277,18 @@ internal class BuildMount
 		{
 			if ( string.Equals( Path.GetFileName( dir ), name, StringComparison.OrdinalIgnoreCase ) )
 				return dir;
+		}
+
+		return null;
+	}
+
+	/// <summary>Project files are found regardless of case, like folders are.</summary>
+	static string FindFile( string projectDir, string name )
+	{
+		foreach ( var file in Directory.EnumerateFiles( projectDir ) )
+		{
+			if ( string.Equals( Path.GetFileName( file ), name, StringComparison.OrdinalIgnoreCase ) )
+				return file;
 		}
 
 		return null;

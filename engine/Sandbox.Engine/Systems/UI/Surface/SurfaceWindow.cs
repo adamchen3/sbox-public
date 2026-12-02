@@ -115,6 +115,15 @@ internal partial class SurfaceWindow : IDisposable, IPanelWindow
 	internal virtual IPanelWindow ParentWindow => null;
 
 	/// <summary>
+	/// Preference storage supplied by the application hosting this window. Popups inherit it.
+	/// </summary>
+	internal CookieContainer ControlCookies
+	{
+		get => field ?? (ParentWindow as SurfaceWindow)?.ControlCookies;
+		set;
+	}
+
+	/// <summary>
 	/// The UI running in this window. Engine machinery - tool code wants <see cref="Root"/>.
 	/// </summary>
 	internal UISurface Surface { get; private set; }
@@ -1080,6 +1089,23 @@ internal partial class SurfaceWindow : IDisposable, IPanelWindow
 	{
 		if ( Handle == IntPtr.Zero ) return;
 		Sdl.FlashWindow( Handle, Sdl.FlashOperation.Cancel );
+	}
+
+	/// <summary>
+	/// Update the progress bar on this window's taskbar button.
+	/// </summary>
+	/// <param name="state">How to display progress. Use <see cref="TaskbarProgressState.None"/> to clear it.</param>
+	/// <param name="value">Fraction complete from 0 to 1, used for normal, paused and error states.</param>
+	public void SetTaskbarProgress( TaskbarProgressState state, float value = 0 )
+	{
+		if ( Handle == IntPtr.Zero ) return;
+
+		if ( !Sdl.SetWindowProgressState( Handle, state ) ) return;
+
+		if ( state is TaskbarProgressState.Normal or TaskbarProgressState.Paused or TaskbarProgressState.Error )
+		{
+			Sdl.SetWindowProgressValue( Handle, value );
+		}
 	}
 
 	/// <summary>

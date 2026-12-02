@@ -170,7 +170,7 @@ static class StartupLoadProject
 		//
 		// Load the dlls etc from our parent package
 		//
-		if ( project.Config.Type == "addon" && !string.IsNullOrWhiteSpace( parentPackage ) )
+		if ( project.Config.Type is ("addon" or "mount") && !string.IsNullOrWhiteSpace( parentPackage ) )
 		{
 			Step( $"Loading parent package ({parentPackage})" );
 			using ( var _ = Bootstrap.StartupTiming?.ScopeTimer( $"Load Project: ParentPackage" ) )
@@ -226,7 +226,7 @@ static class StartupLoadProject
 			await EditorUtility.Projects.WaitForCompiles();
 		}
 
-		if ( project.Config.Type == "addon" && !string.IsNullOrWhiteSpace( parentPackage ) )
+		if ( project.Config.Type is ("addon" or "mount") && !string.IsNullOrWhiteSpace( parentPackage ) )
 		{
 			Step( "Loading addon" );
 			using var _ = Bootstrap.StartupTiming?.ScopeTimer( $"Load Project: Load Addon" );
@@ -346,20 +346,22 @@ static class StartupLoadProject
 		NativeEngine.FullFileSystem.AddProjectPath( project.Config.FullIdent, project.GetAssetsPath() );
 
 		var cloudFolder = System.IO.Path.Combine( project.GetRootPath(), ".sbox", "cloud" );
-		NativeEngine.FullFileSystem.AddCloudPath( "mod_cloud", cloudFolder );
-
 		var transientFolder = System.IO.Path.Combine( project.GetRootPath(), ".sbox", "transient" );
-		NativeEngine.FullFileSystem.AddCloudPath( "mod_transient", transientFolder );
-
-		//
-		// The engine ships a bunch of transient files, like image generations from the addon base, and
-		// cloud assets that the menu scene uses. Mount them last, but no need in the menu project.
-		//
-		if ( project.Config.Ident != "menu" )
+		var buildClouds = EditorContentBuild.BuildCloudPaths( project ).Reverse().ToArray();
+		if ( buildClouds.Length > 0 )
 		{
-			var engineTransient = EngineFileSystem.Root.GetFullPath( "addons/menu/transients" );
-			NativeEngine.FullFileSystem.AddCloudPath( "mod_engtrans", engineTransient );
+			// The compiler runs in this process. Search the same caches as the build graph
+			// ahead of the editor's asset-browser cache, which may have been mounted already.
+			foreach ( var group in new[] { "GAME", "CONTENT" } )
+			{
+				NativeEngine.EngineGlue.RemoveSearchPath( cloudFolder, group );
+				NativeEngine.EngineGlue.RemoveSearchPath( transientFolder, group );
+				foreach ( var path in buildClouds )
+					NativeEngine.EngineGlue.AddSearchPath( path, group, head: false );
+			}
 		}
+		NativeEngine.FullFileSystem.AddCloudPath( "mod_cloud", cloudFolder );
+		NativeEngine.FullFileSystem.AddCloudPath( "mod_transient", transientFolder );
 
 		Editor.FileSystem.RebuildContentPath();
 

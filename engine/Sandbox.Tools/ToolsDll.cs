@@ -35,6 +35,25 @@ internal class ToolsDll : IToolsDll
 	/// <inheritdoc />
 	public bool IsApplicationActive => Native.QApp.IsApplicationActive();
 
+	async Task<Bitmap> IToolsDll.LoadTextureThumbnailAsync( string path, System.Threading.CancellationToken token )
+	{
+		var asset = AssetSystem.FindByPath( path );
+		if ( asset is null || (asset.AssetType != AssetType.ImageFile && asset.AssetType != AssetType.Texture) ) return null;
+
+		var thumbnail = await AssetThumbnail.GetThumbnailFileAsync( asset, generateIfMissing: true ).WaitAsync( token );
+		if ( thumbnail is null ) return null;
+
+		try
+		{
+			return await Task.Run( () => Bitmap.CreateFromBytes( System.IO.File.ReadAllBytes( thumbnail ) ), token );
+		}
+		catch ( System.IO.FileNotFoundException )
+		{
+			// The Asset Browser can invalidate a thumbnail while we're opening it.
+			return null;
+		}
+	}
+
 	public void Bootstrap()
 	{
 		EditorEvent.Init();
@@ -269,7 +288,9 @@ internal class ToolsDll : IToolsDll
 	{
 		log.Trace( $"OnPackageInstalled: {package.Package.FullIdent} {context}" );
 
-		if ( context == "game" ) return;
+		// A game's packages stay out of the editor, except local mount projects: the editor registers their mounts, and
+		// the game install of an open mount project enrolls the assembly it compiled after its local install.
+		if ( context == "game" && package.Package is not LocalPackage { TypeName: "mount" } ) return;
 
 		// only load if a tools context
 		if ( context != "tools" && context != "hammer" && package.Package is not LocalPackage ) return;

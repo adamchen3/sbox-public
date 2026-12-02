@@ -142,16 +142,7 @@ class InputEventQueue
 			}
 		}
 
-		if ( MouseMovement != 0 )
-		{
-			// If we're pressing down on a panel we send all the mouse move events to that
-			var moveRecv = hovered;
-			if ( active != null ) moveRecv = active;
-
-			moveRecv?.CreateEvent( new MousePanelEvent( "onmousemove", moveRecv, "none" ) );
-
-			MouseMovement = 0;
-		}
+		DispatchMouseMove( active ?? hovered );
 
 		var listSize = DoubleClicks.Count;
 		for ( int i = 0; i < listSize; i++ )
@@ -248,18 +239,8 @@ class InputEventQueue
 
 		if ( button == ButtonCode.KEY_V )
 		{
-			if ( NativeEngine.Sdl.HasClipboardText() )
-			{
-				var ptr = NativeEngine.Sdl.GetClipboardText();
-				var text = System.Runtime.InteropServices.Marshal.PtrToStringUTF8( ptr );
-				NativeEngine.Sdl.Free( ptr );
-
-				if ( !string.IsNullOrEmpty( text ) )
-				{
-					QueueInputEvent( new PasteEvent( text ) );
-				}
-			}
-
+			var text = Sdl.HasClipboardText() ? Sdl.GetClipboardText() : null;
+			QueueInputEvent( new PasteEvent( text ) );
 			return true;
 		}
 
@@ -269,5 +250,13 @@ class InputEventQueue
 	internal void MouseMoved( Vector2 delta )
 	{
 		MouseMovement += delta;
+	}
+
+	internal void DispatchMouseMove( Panel target )
+	{
+		if ( MouseMovement == 0 ) return;
+
+		target?.CreateEvent( new MousePanelEvent( "onmousemove", target, "none" ) { MouseDelta = MouseMovement } );
+		MouseMovement = 0;
 	}
 }

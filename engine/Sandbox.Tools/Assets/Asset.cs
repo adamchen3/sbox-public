@@ -97,9 +97,18 @@ public abstract partial class Asset
 	public virtual bool IsProcedural => false;
 
 	/// <summary>
-	/// This asset is generated in the transient folder. You don't need to see it, or keep it around. It will re-generate from something else.
+	/// This asset is generated in the project's transient folder or the built-in menu's generated textures folder.
 	/// </summary>
-	public virtual bool IsTransient => AbsolutePath.Contains( "/.sbox/transient/" ) || AbsolutePath.Contains( "/addons/menu/transients/" );
+	public virtual bool IsTransient
+	{
+		get
+		{
+			if ( AbsolutePath.Contains( "/.sbox/transient/" ) ) return true;
+			if ( !IsTrivialChild || !AbsolutePath.Contains( "/textures/generated/", StringComparison.OrdinalIgnoreCase ) ) return false;
+			var menu = EngineFileSystem.Root?.GetFullPath( "/addons/menu/Assets/textures/generated" )?.NormalizeFilename( false, false );
+			return menu is not null && AbsolutePath.StartsWith( menu + "/", StringComparison.OrdinalIgnoreCase );
+		}
+	}
 
 	/// <summary>
 	/// This asset is from the cloud, it's in the cloud folder
@@ -255,6 +264,11 @@ public abstract partial class Asset
 	/// </summary>
 	/// <param name="deep">Whether to recurse. For example, will also include textures referenced by the materials used by this model asset, as opposed to returning just the materials.</param>
 	public abstract List<Asset> GetReferences( bool deep );
+
+	/// <summary>
+	/// Returns the assets read directly by the compiler, such as the source images of a texture.
+	/// </summary>
+	public virtual List<Asset> GetCompileInputs() => [];
 
 	/// <summary>
 	/// Returns assets that depend/use this asset.
