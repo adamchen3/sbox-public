@@ -214,6 +214,8 @@ internal static class EditorContentBuild
 					.Select( x => (x.Mod, x.Path) ) );
 			}
 
+			string lastCompiled = null;
+
 			var request = new BuildRequest
 			{
 				Roots = roots,
@@ -244,7 +246,13 @@ internal static class EditorContentBuild
 					IToolsDll.Current?.Spin();
 				}
 				: null,
-				CompileProgress = startup ? progress => EditorSplashScreen.SetMessage( progress.Compiled is { } source ? $"Compiled {source} ({progress.Finished}/{progress.Total})" : $"Compiling assets ({progress.Finished}/{progress.Total})" ) : null,
+				CompileProgress = startup ? progress =>
+				{
+					// Progress also comes as compiles start, without a source: keep the last finished one up rather than flicker
+					lastCompiled = progress.Compiled ?? lastCompiled;
+					EditorSplashScreen.SetMessage( lastCompiled is { } source ? $"Compiled {source} ({progress.Finished}/{progress.Total})" : $"Compiling assets ({progress.Finished}/{progress.Total})" );
+				}
+				: progress => AssetCompiles.Track( progress, roots ),
 			};
 
 			var report = await ContentBuilder.BuildAsync( request, Compiler( request.Mounts ), cancellation.Token );
@@ -258,6 +266,7 @@ internal static class EditorContentBuild
 				return;
 			}
 
+			AssetCompiles.Settle( report, roots );
 			Publish( report, epoch );
 			if ( generation == codeGeneration )
 			{
@@ -273,6 +282,8 @@ internal static class EditorContentBuild
 		}
 		finally
 		{
+			AssetCompiles.Ended();
+
 			cancellation.Dispose();
 			cancellation = null;
 			IAssetSystem.SuspendOnDemandCompiles( false );

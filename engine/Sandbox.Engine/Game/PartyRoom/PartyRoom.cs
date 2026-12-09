@@ -124,12 +124,26 @@ public partial class PartyRoom : ILobby
 	{
 		_join?.Dispose();
 		_join = null;
+		_joinRequests.Clear();
+
+		if ( _pendingJoinRequest.PartyId == Id.ValueUnsigned )
+			ClearPendingJoinRequest();
 
 		RemoveVoiceSpeakers();
 
 		using ( GlobalContext.MenuScope() )
 		{
 			Event.EventSystem.RunInterface<IEventListener>( x => x.OnLeftParty( Current ) );
+		}
+
+		if ( SteamNative.NetworkingMessages.IsAvailable() )
+		{
+			var localId = SteamClient.SteamId.ValueUnsigned;
+			foreach ( var memberId in steamLobby.GetMemberIds() )
+			{
+				if ( memberId != 0 && memberId != localId )
+					SteamNative.NetworkingMessages.CloseChannelWithUser( memberId, NetworkChannel );
+			}
 		}
 
 		steamLobby.Leave();
@@ -213,6 +227,7 @@ public partial class PartyRoom : ILobby
 	internal void Tick()
 	{
 		TickVoice();
+		TickJoinRequests();
 
 		if ( timeSinceUpdate < 0.5f ) return;
 		timeSinceUpdate = 0;
@@ -352,6 +367,7 @@ public partial class PartyRoom : ILobby
 
 		// Steam can keep our current lobby active while it tries the new one.
 		if ( Current?.Id.ValueUnsigned == lobby.Id ) return true;
+		ClearPendingJoinRequest();
 		Current?.Leave();
 		Current = new PartyRoom( lobby );
 
@@ -394,6 +410,11 @@ public partial class PartyRoom : ILobby
 	}
 
 	ulong ILobby.Id => steamLobby.Id;
+
+	// Party voice is sent member to member; friends may also open a short-lived session to ask to join.
+	bool ILobby.AcceptsSessionFrom( ulong steamId ) => steamLobby.GetMemberIds().Contains( steamId ) || CanAcceptJoinRequestFrom( steamId );
+
+	IEnumerable<ulong> ILobby.GetSessionMembers() => steamLobby.GetMemberIds().Where( id => id != SteamClient.SteamId.ValueUnsigned );
 
 	/// <summary>
 	/// What package is this party's owner playing?
@@ -456,6 +477,11 @@ public partial class PartyRoom : ILobby
 	void ILobby.OnMemberLeave( Friend friend )
 	{
 		Log.Info( $"Party member leave {friend}" );
+		if ( SteamNative.NetworkingMessages.IsAvailable() )
+		{
+			SteamNative.NetworkingMessages.CloseChannelWithUser( friend.Id, NetworkChannel );
+		}
+
 		OnLeave?.Invoke( friend );
 
 		using ( GlobalContext.MenuScope() )

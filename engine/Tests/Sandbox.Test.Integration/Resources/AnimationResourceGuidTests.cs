@@ -33,8 +33,6 @@ public class AnimationResourceGuidTests
 		foreach ( var resource in _resources.Distinct().Reverse() )
 		{
 			Game.Resources.Unregister( resource );
-			if ( resource is Model model && !model.native.IsNull )
-				NativeResourceCache.Remove( model.native.GetBindingPtr().ToInt64() );
 			resource.Destroy();
 		}
 		Project.Clear();
@@ -246,7 +244,8 @@ public class AnimationResourceGuidTests
 		WriteResource( ownerPath, ownerGuid, child.Compile( child.ReferencePose(), null, "Default" ) );
 		var variation = Graph.Builder;
 		variation.Skeleton = skeletonPath;
-		WriteResource( ownerPath + "+Fast.ag", Guid.Empty, variation.Compile(
+		// Resource names are lowercase, so the compiled variation is too (case-sensitive filesystems only find it so)
+		WriteResource( ownerPath + "+fast.ag", Guid.Empty, variation.Compile(
 			variation.Clip( clipPath, new GraphBuilder.ClipSettings { GraphEvents = ["guid_named_variation"] } ), null, "Fast" ) );
 		var parent = Graph.Builder;
 		parent.Skeleton = skeletonPath;

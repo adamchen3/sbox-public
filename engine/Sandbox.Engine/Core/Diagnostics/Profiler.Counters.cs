@@ -37,29 +37,29 @@ internal static partial class Profiler
 			Ticks = ticks,
 			WorkingSetMiB = PerformanceStats.ApproximateProcessMemoryUsage / (1024f * 1024f),
 		};
-		// Unit tests have no scene system
+		// Unit tests have no renderer
 		if ( !Application.IsUnitTest )
 		{
-			var stats = NativeEngine.CSceneSystem.GetPerFrameStats();
-			// The managed renderer's draws in the frame that just ended, which native's counters don't see
+			// What Borealis drew in the frame that just ended. It doesn't count batches, primitives, material changes or
+			// constant buffer updates, so those stay unmeasured
 			var managed = Rendering.ManagedSceneRendering.ThisFrame;
 			sample.SceneStats = true;
-			sample.DrawCalls = stats.m_nDrawCalls + managed.TotalDraws;
-			sample.Triangles = stats.m_nTrianglesRendered + managed.Triangles;
-			sample.Batches = stats.m_nRenderBatchDraws;
-			sample.Primitives = stats.m_nDrawPrimitives;
-			sample.ObjectsTested = stats.m_nNumObjectsTested + managed.Objects;
-			sample.ObjectsDrawn = stats.m_nNumObjectsPassingCullCheck + managed.ObjectsVisible;
-			sample.MaterialChanges = stats.m_nMaterialChangesNonShadow;
-			sample.ConstantBufferUpdates = stats.m_nNumConstantBufferUpdates;
-			sample.ConstantBufferBytes = stats.m_nNumConstantBufferBytes;
+			sample.DrawCalls = managed.TotalDraws;
+			sample.Triangles = managed.Triangles;
+			sample.Batches = float.NaN;
+			sample.Primitives = float.NaN;
+			sample.ObjectsTested = managed.Objects;
+			sample.ObjectsDrawn = managed.ObjectsVisible;
+			sample.MaterialChanges = float.NaN;
+			sample.ConstantBufferUpdates = float.NaN;
+			sample.ConstantBufferBytes = float.NaN;
 		}
 		builder.Counters.Add( sample );
 	}
 
 	/// <summary>
-	/// The raw samples as counters. A GPU frame's time goes to the frame its first submission was made in: the first
-	/// sample at or after that host time, which closes that frame.
+	/// The raw samples as counters. A GPU frame's time goes to the frame its device frame began in: the first sample at or
+	/// after that host time, which closes that frame.
 	/// </summary>
 	static CounterSample[] ResolveCounters( List<RawCounters> raw, IReadOnlyList<(ulong HostTicks, float Ms)> gpuFrames, ulong start, double toMs )
 	{

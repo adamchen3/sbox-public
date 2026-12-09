@@ -14,7 +14,7 @@ public partial class CompilerTest
 	{
 		bool compileSuccessCallback = false;
 
-		var codePath = System.IO.Path.GetFullPath( "data/code/base" );
+		var codePath = System.IO.Path.GetFullPath( "Data/code/base" );
 		using var group = new CompileGroup( "Test" );
 		group.OnCompileSuccess = () => compileSuccessCallback = true;
 
@@ -53,7 +53,11 @@ public partial class CompilerTest
 
 		using var producer = new CompileGroup( "Cache producer" );
 		var source = producer.CreateCompiler( "test", codePath, settings );
+		source.UseAbsoluteSourcePaths = false;
+		source.PrepareCacheKey = true;
 		Assert.IsTrue( await producer.BuildAsync(), producer.BuildResult.BuildDiagnosticsString() );
+
+		var key = source.Output.CacheKey;
 
 		// Simulate a DLL stamped by a build process that had already compiled more assemblies.
 		var cachedVersion = new System.Version( 0, 0, source.Output.Version.Build + 5, 0 );
@@ -64,14 +68,24 @@ public partial class CompilerTest
 
 		using var client = new CompileGroup( "Cache consumer" );
 		var local = client.CreateCompiler( "test", codePath, settings );
-		local.LoadCachedAssembly = ( _, _ ) => cachedBytes;
-		Assert.IsTrue( await client.BuildAsync(), client.BuildResult.BuildDiagnosticsString() );
-		Assert.AreSame( cachedBytes, local.Output.AssemblyData );
-		Assert.AreEqual( cachedVersion, local.Output.Version );
+		local.UseAbsoluteSourcePaths = false;
+		var root = Directory.CreateTempSubdirectory();
+		try
+		{
+			AssemblyDiskCache.Write( root.FullName, key, cachedBytes );
+			local.DiskCache = new AssemblyDiskCache( root.FullName, null );
+			Assert.IsTrue( await client.BuildAsync(), client.BuildResult.BuildDiagnosticsString() );
+			CollectionAssert.AreEqual( cachedBytes, local.Output.AssemblyData );
+			Assert.AreEqual( cachedVersion, local.Output.Version );
 
-		local.MarkForRecompile();
-		Assert.IsTrue( await client.BuildAsync(), client.BuildResult.BuildDiagnosticsString() );
-		Assert.IsTrue( local.Output.Version > cachedVersion );
+			local.MarkForRecompile();
+			Assert.IsTrue( await client.BuildAsync(), client.BuildResult.BuildDiagnosticsString() );
+			Assert.IsTrue( local.Output.Version > cachedVersion );
+		}
+		finally
+		{
+			root.Delete( true );
+		}
 	}
 
 	/// <summary>
@@ -82,7 +96,7 @@ public partial class CompilerTest
 	{
 		bool compileSuccessCallback = false;
 
-		var codePath = System.IO.Path.GetFullPath( "data/code/base" );
+		var codePath = System.IO.Path.GetFullPath( "Data/code/base" );
 		using var group = new CompileGroup( "Test" );
 		group.OnCompileSuccess = () => compileSuccessCallback = true;
 
@@ -111,7 +125,7 @@ public partial class CompilerTest
 	{
 		bool compileSuccessCallback = false;
 
-		var codePath = System.IO.Path.GetFullPath( "data/code/base" );
+		var codePath = System.IO.Path.GetFullPath( "Data/code/base" );
 		using var group = new CompileGroup( "Test" );
 		group.OnCompileSuccess = () => compileSuccessCallback = true;
 
@@ -156,7 +170,7 @@ public partial class CompilerTest
 	{
 		bool compileSuccessCallback = false;
 
-		var codePath = System.IO.Path.GetFullPath( "data/code/" );
+		var codePath = System.IO.Path.GetFullPath( "Data/code/" );
 		using var group = new CompileGroup( "Test" );
 		group.OnCompileSuccess = () => compileSuccessCallback = true;
 
@@ -197,7 +211,7 @@ public partial class CompilerTest
 	{
 		bool compileSuccessCallback = false;
 
-		var codePath = System.IO.Path.GetFullPath( "data/code/" );
+		var codePath = System.IO.Path.GetFullPath( "Data/code/" );
 		using var group = new CompileGroup( "Test" );
 		group.OnCompileSuccess = () => compileSuccessCallback = true;
 
@@ -227,7 +241,7 @@ public partial class CompilerTest
 	[TestMethod]
 	public async Task EditorFolders()
 	{
-		var codePath = System.IO.Path.GetFullPath( "data/code/with_editor_folders" );
+		var codePath = System.IO.Path.GetFullPath( "Data/code/with_editor_folders" );
 		using var group = new CompileGroup( "Test" );
 
 		//
@@ -245,7 +259,7 @@ public partial class CompilerTest
 		//
 		{
 			int editorFolderId = 0;
-			var editorFolders = System.IO.Directory.EnumerateDirectories( codePath, "editor", SearchOption.AllDirectories ).ToArray();
+			var editorFolders = System.IO.Directory.EnumerateDirectories( codePath, "editor", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 } ).ToArray();
 			if ( editorFolders.Count() > 0 )
 			{
 				var compilerSettings = new Compiler.Configuration { Whitelist = false };

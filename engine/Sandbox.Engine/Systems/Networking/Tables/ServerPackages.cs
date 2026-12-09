@@ -20,6 +20,9 @@ internal class ServerPackages
 	/// </summary>
 	internal IEnumerable<StringTable.Entry> ClientRequirements => StringTable.Entries.Values.Where( IsRequiredOnClient );
 
+	internal bool HasPendingClientRequirements => ClientRequirements.Any( entry =>
+		!entry.Read<PackageInfo>().ResourcesReady || Get( entry.Name )?.IsDownloading == true );
+
 	static bool IsRequiredOnClient( StringTable.Entry entry )
 	{
 		return !entry.Name.StartsWith( "local.", StringComparison.OrdinalIgnoreCase ) || Project.FindByIdent( entry.Name ) is not null;
@@ -122,7 +125,7 @@ internal class ServerPackages
 				LoadingScreen.Title = $"Loading {activePackage.Package.Title ?? ident}";
 				// Addon resources are part of the game's content, not individual cloud assets.
 				var sourcePackage = string.Equals( activePackage.Package.TypeName, "addon", StringComparison.OrdinalIgnoreCase ) ? null : activePackage.Package;
-				await ResourceLoader.LoadAllGameResourceAsync( activePackage.FileSystem, token, sourcePackage: sourcePackage );
+				await ResourceLoader.LoadAllGameResourceAsync( activePackage.FileSystem, new() { Token = token, SourcePackage = sourcePackage } );
 				FontManager.Instance.LoadAll( activePackage.FileSystem );
 				resourcesLoaded = true;
 			}

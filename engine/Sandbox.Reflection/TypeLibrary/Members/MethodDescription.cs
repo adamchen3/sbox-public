@@ -33,14 +33,22 @@ public sealed partial class MethodDescription : MemberDescription
 	public ref readonly ParameterInfo[] Parameters => ref parameters;
 
 	ParameterInfo[] parameters;
+	private string _returnTypeName;
+	private string _parameterTypeNames;
 
-	internal static MethodDescription Create( MethodInfo i, TypeDescription td, MemberDescription previous )
+	internal MethodInfo BaseDefinition { get; private set; }
+
+	internal override bool IsInheritable => !IsStatic && methodInfo is { IsPrivate: false };
+
+	internal static MethodDescription Create( MethodInfo i, TypeDescription td, MemberDescription previous, MethodDescription inherited )
 	{
 		MethodDescription o = previous as MethodDescription;
 
 		o ??= new MethodDescription( td.library );
 		o.TypeDescription = td;
-		o.InitMethod( i );
+
+		if ( inherited is not null ) o.InitFrom( i, inherited );
+		else o.InitMethod( i );
 
 		return o;
 	}
@@ -58,8 +66,27 @@ public sealed partial class MethodDescription : MemberDescription
 		IsSpecialName = x.IsSpecialName;
 		OperatorKind = ClassifyOperator( x );
 		parameters = x.GetParameters();
+		BaseDefinition = x.IsVirtual ? x.GetBaseDefinition() : null;
+		_returnTypeName = StripGenericArity( x.ReturnType.Name );
+		_parameterTypeNames = FormatParameterTypeNames( parameters );
 
 		base.Init( x );
+	}
+
+	private void InitFrom( MemberInfo member, MethodDescription inherited )
+	{
+		IsStatic = inherited.IsStatic;
+		IsPublic = inherited.IsPublic;
+		IsFamily = inherited.IsFamily;
+		IsVirtual = inherited.IsVirtual;
+		IsSpecialName = inherited.IsSpecialName;
+		OperatorKind = inherited.OperatorKind;
+		parameters = inherited.parameters;
+		BaseDefinition = inherited.BaseDefinition;
+		_returnTypeName = inherited._returnTypeName;
+		_parameterTypeNames = inherited._parameterTypeNames;
+
+		base.InitFrom( member, inherited );
 	}
 
 	internal override void Dispose()
@@ -67,6 +94,34 @@ public sealed partial class MethodDescription : MemberDescription
 		base.Dispose();
 
 		parameters = null;
+		BaseDefinition = null;
+	}
+
+	private static string StripGenericArity( string name )
+	{
+		int arity = name.IndexOf( '`' );
+		return arity >= 0 ? name[..arity] : name;
+	}
+
+	private static string FormatParameterTypeNames( ParameterInfo[] parameters )
+	{
+		if ( parameters.Length == 0 )
+		{
+			return string.Empty;
+		}
+
+		if ( parameters.Length == 1 )
+		{
+			return StripGenericArity( parameters[0].ParameterType.Name );
+		}
+
+		var names = new string[parameters.Length];
+		for ( int i = 0; i < parameters.Length; i++ )
+		{
+			names[i] = StripGenericArity( parameters[i].ParameterType.Name );
+		}
+
+		return string.Join( ",", names );
 	}
 
 	private string GetIdentityHashString()
@@ -75,12 +130,8 @@ public sealed partial class MethodDescription : MemberDescription
 
 		// TODO: this will have conflicts for generic types with different numbers of type params
 
-		var returnTypeName = ReturnType.Name.Split( "`" ).FirstOrDefault();
-		var declaringTypeName = TypeDescription?.FullName.Split( "`" ).FirstOrDefault()?.Replace( "+", "." );
-		var methodName = Name;
-		var parameterTypes = string.Join( ",", Parameters.Select( p => p.ParameterType.Name.Split( "`" ).FirstOrDefault() ) );
-
-		return $"{returnTypeName}.{declaringTypeName}.{methodName}.{parameterTypes}";
+		var declaringTypeName = TypeDescription?.NormalizedFullName;
+		return $"{_returnTypeName}.{declaringTypeName}.{Name}.{_parameterTypeNames}";
 	}
 
 	/// <inheritdoc />

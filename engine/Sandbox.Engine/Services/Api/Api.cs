@@ -14,6 +14,8 @@ internal static partial class Api
 		if ( Application.IsStandalone )
 			return;
 
+		using var timing = ProfileScope.Open( "Api.Init" );
+
 #pragma warning disable CA2000 // Dispose objects before losing scope
 		// Backend/HttpClient will take over ownership/disposal of this handler
 		Sandbox.Backend.Initialize( new CachingHandler() );
@@ -56,13 +58,12 @@ internal static partial class Api
 			// Try to incldue any convars that could make a meaningful impact on performance
 
 			FpsMax = ConVarSystem.GetInt( "fps_max", 0, true ),
-			MSAA = NativeEngine.CSceneSystem.GetMainSwapChainMultisampleType(),
+			MSAA = Sandbox.Engine.Settings.RenderSettings.Instance.AntiAliasQuality.ToEngine(),
 			VolumeFogDepth = ConVarSystem.GetInt( "volume_fog_depth", 0, true ),
 			AoQuality = AmbientOcclusion.UserQuality,
 			AoResolution = AmbientOcclusion.UserResolution,
 			AoDenoisePasses = AmbientOcclusion.UserDenoisePasses,
 			ManagedSceneRenderer = Rendering.ManagedSceneRendering.Enabled,
-			ManagedAsyncCompute = Rendering.ManagedSceneRendering.AsyncCompute,
 			Application.ExceptionCount,
 
 			// Display mode, so presentation problems can be told apart by how the swapchain was set up

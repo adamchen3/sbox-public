@@ -15,7 +15,21 @@ namespace Sandbox;
 public static partial class Networking
 {
 	internal const int ReceiveBatchSize = 32;
-	internal static NetworkSystem System;
+
+	/// <summary>
+	/// The current network session, or null. Setting one wakes the network thread, which sleeps while there's none.
+	/// </summary>
+	internal static NetworkSystem System
+	{
+		get => _system;
+		set
+		{
+			_system = value;
+			if ( value is not null ) _systemSet.Set();
+		}
+	}
+
+	static NetworkSystem _system;
 
 	[ConVar( "net_max_outgoing", ConVarFlags.Protected, Help = "Maximum outgoing messages to send per tick. 0 = unlimited." )]
 	internal static int MaxOutgoingMessagesPerTick { get; set; } = 1024;
@@ -194,8 +208,8 @@ public static partial class Networking
 	internal static float InterpolationTimeOverride { get; set; }
 
 	/// <summary>
-	/// Interpolation reads this far back. Snapshot times are shifted so each sender's updates show after its own delay,
-	/// see <see cref="Sandbox.Network.DeltaSnapshotSystem.ConnectionData.ToLocalTime"/>.
+	/// Interpolation reads this far back. <see cref="SnapshotClock"/> shifts sample times
+	/// to apply each sender's frame and fixed-step delays.
 	/// </summary>
 	internal static float InterpolationTime => InterpolationTimeOverride > 0 ? InterpolationTimeOverride : 2f / ProjectSettings.Networking.UpdateRate.Clamp( 1, 500 );
 
@@ -204,6 +218,9 @@ public static partial class Networking
 
 	[ConVar( "net_fakelag", ConVarFlags.Protected | ConVarFlags.Cheat, Help = "Simulate latency in ms" )]
 	internal static int FakeLag { get; set; } = 0;
+
+	[ConVar( "net_send_rate", ConVarFlags.Protected, Help = "What each Steam connection sends at, in KiB/s. Steam doesn't measure the link, so sending faster than the other end can take loses packets." )]
+	internal static int SendRate { get; set; } = 5120;
 
 	[ConVar( "net_query_port", ConVarFlags.Protected )]
 	internal static int QueryPort { get; set; } = 27016;
@@ -305,10 +322,11 @@ public static partial class Networking
 
 	internal static void Bootstrap()
 	{
-		if ( SteamNative.NetworkingSockets.Initialize( ConnectionTimeout ) )
+		if ( SteamNative.NetworkingSockets.Initialize( ConnectionTimeout, Application.IsDedicatedServer ) )
 		{
 			Log.Info( "Bootstrap Networking..." );
 			_appliedNetworkConditions = null;
+			_appliedSendRate = null;
 		}
 	}
 
@@ -348,6 +366,15 @@ public static partial class Networking
 		var conditions = (FakeLag, FakePacketLoss);
 		if ( _appliedNetworkConditions != conditions && SteamNative.NetworkingUtils.SetSimulatedNetworkConditions( FakeLag, FakePacketLoss ) )
 			_appliedNetworkConditions = conditions;
+	}
+
+	private static int? _appliedSendRate;
+
+	private static void UpdateSendRate()
+	{
+		var rate = Math.Clamp( SendRate, 64, 1024 * 1024 );
+		if ( _appliedSendRate != rate && SteamNative.NetworkingUtils.SetSendRate( rate * 1024 ) )
+			_appliedSendRate = rate;
 	}
 
 	/// <summary>
@@ -395,6 +422,7 @@ public static partial class Networking
 	internal static void PreFrameTick()
 	{
 		UpdateFakeLag();
+		UpdateSendRate();
 
 		try
 		{
@@ -408,6 +436,9 @@ public static partial class Networking
 		{
 			Log.Error( e );
 		}
+
+		// What we passed on for others, acknowledgements and the rest
+		SendQueuedNow();
 	}
 
 	internal static void PostFrameTick()
@@ -420,6 +451,9 @@ public static partial class Networking
 		{
 			Log.Error( e );
 		}
+
+		// The frame's snapshots and calls
+		SendQueuedNow();
 	}
 
 	[Obsolete( "Moved to Connection.Find" )]
@@ -625,7 +659,10 @@ public static partial class Networking
 		}
 
 		if ( token.IsCancellationRequested )
+		{
+			socket.Dispose();
 			return false;
+		}
 
 		net.AddSocket( socket );
 		AddLocalListenSocket( net );

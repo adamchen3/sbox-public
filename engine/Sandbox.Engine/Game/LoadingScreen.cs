@@ -18,7 +18,6 @@ public static class LoadingScreen
 			//Log.Info( $"Loading: {value}\n{new StackTrace( true ).ToString()}" );
 
 			_loading = value;
-			_shown = 0;
 			TextureWebStreaming.UpdateDownloadState();
 			Audio.AudioEngine.SetLoading( value );
 
@@ -37,8 +36,11 @@ public static class LoadingScreen
 			}
 
 			_changes++;
-			if ( !value && CollectsAfterLoad )
-				_ = CollectWhatTheLoadLeft( _changes );
+			if ( !value )
+			{
+				_hidden = 0;
+				Navigation.NavMesh.LoadEnded();
+			}
 		}
 	}
 
@@ -47,68 +49,20 @@ public static class LoadingScreen
 	/// </summary>
 	static int _changes;
 
-	/// <summary>
-	/// How long after the screen goes the heap is collected: the menu's loading overlay lets go of the game's art a second
-	/// after it's put away, once it has faded out.
-	/// </summary>
-	const float CollectSeconds = 2;
+	/// <summary>How many times the screen has been shown or hidden, so what waits to hide it knows whether something else has.</summary>
+	internal static int Changes => _changes;
 
-	/// <summary>
-	/// Not on a dedicated server, in a terminal, a test or a benchmark (it settles the heap itself between runs).
-	/// </summary>
-	static bool CollectsAfterLoad => !Application.IsDedicatedServer && !Application.IsHeadless && !Application.IsUnitTest && !Application.IsBenchmark;
+	/// <summary>Seconds since a loading screen last went: what a load left to finish (envmap bounces) gets more time a frame just after.</summary>
+	internal static float SinceHidden => _hidden;
 
-	/// <summary>
-	/// Once a load's screen has gone, start collecting what the load left, in the background. A game that allocates
-	/// little can go its whole session without another full collection, and textures nothing holds any more (the loading
-	/// art, a 20 MB screenshot) keep their video memory until their engine objects are collected.
-	/// </summary>
-	static async Task CollectWhatTheLoadLeft( int change )
-	{
-		await Task.Delay( TimeSpan.FromSeconds( CollectSeconds ) );
-		if ( change != _changes || _loading ) return;
-
-		// It returns at once: the collection runs on the background GC thread, and the finalizers it queues free the
-		// textures' video memory between frames
-		GC.Collect( GC.MaxGeneration, GCCollectionMode.Forced, blocking: false );
-	}
+	static RealTimeSince _hidden = 1e6f;
 
 	/// <summary>
 	/// The game being loaded, once it's been looked up - so the loading screen can show its name, its
 	/// art and what's new in it. Null before then, and when what's loading isn't a game.
 	/// Cleared when the loading screen is hidden.
 	/// </summary>
-	public static Package Package
-	{
-		get => _package;
-		internal set
-		{
-			// The game's art comes in when it's known
-			if ( _package is null && value is not null ) _shown = 0;
-			_package = value;
-		}
-	}
-
-	static Package _package;
-	static RealTimeSince _shown;
-
-	/// <summary>
-	/// How long the loading screen and the game's art take to come in, matching the menu's loading overlay.
-	/// </summary>
-	const float IntroSeconds = 0.6f;
-
-	/// <summary>
-	/// Waits until the loading screen and the game's art have come in. Loading blocks the main thread in chunks, which
-	/// would stutter them.
-	/// </summary>
-	internal static async Task WaitForIntro( System.Threading.CancellationToken token = default )
-	{
-		var remaining = IntroSeconds - _shown;
-		if ( !IsVisible || remaining <= 0 ) return;
-
-		try { await Task.Delay( TimeSpan.FromSeconds( remaining ), token ); }
-		catch ( OperationCanceledException ) { }
-	}
+	public static Package Package { get; internal set; }
 
 	/// <summary>
 	/// A title to show

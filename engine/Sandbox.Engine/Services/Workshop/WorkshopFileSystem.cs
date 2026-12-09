@@ -98,7 +98,8 @@ internal sealed class WorkshopFileSystem : AggregateFileSystem, IDisposable
 					AssetDownloadCache.Mount( redirect, path, file );
 				}
 
-				await Engine.Shaders.ShaderUpgrade.UpgradeAsync( redirect, title, token );
+				// Its shaders an older engine compiled start compiling now, behind the loading screen; the mount doesn't wait
+				PackageShaderWarmup.Start( redirect, title );
 				token.ThrowIfCancellationRequested();
 				lock ( mounted ) return new WorkshopFileSystem( item );
 			}
@@ -114,6 +115,28 @@ internal sealed class WorkshopFileSystem : AggregateFileSystem, IDisposable
 		{
 			gate.Release();
 		}
+	}
+
+	// Read only possible script inputs. The mounted resource scan remains authoritative.
+	internal static bool ReadInstalledScriptSources( string folder, Dictionary<string, string> sources, CancellationToken token )
+	{
+		token.ThrowIfCancellationRequested();
+		var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+		if ( File.GetAttributes( folder ).HasFlag( FileAttributes.ReparsePoint ) ) return false;
+
+		bool found = false;
+		foreach ( var entry in new DirectoryInfo( folder ).EnumerateFileSystemInfos( "*", options ) )
+		{
+			token.ThrowIfCancellationRequested();
+			if ( entry is not FileInfo file || !file.Extension.Equals( ".csx", StringComparison.OrdinalIgnoreCase ) ) continue;
+			var path = Path.GetRelativePath( folder, file.FullName ).Replace( Path.DirectorySeparatorChar, '/' );
+			if ( !IsContentFile( path ) ) continue;
+
+			path = Resource.FixPath( path );
+			sources[path] = new ResourceLoadContext( path, File.ReadAllBytes( file.FullName ) ).ReadSourceAsString();
+			found = true;
+		}
+		return found;
 	}
 
 	/// <summary>

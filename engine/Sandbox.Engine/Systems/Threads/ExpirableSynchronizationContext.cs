@@ -111,14 +111,16 @@ internal class ExpirableSynchronizationContext : SynchronizationContext
 
 			_executingJobs.TryDequeue( out _ );
 
-			if ( next.IsCompleted )
+			// Read once: a job that finishes now lets go of what it ran
+			var state = next.State;
+			if ( next.IsCompleted || state is null )
 			{
 				continue;
 			}
 
-			var name = next.State is Delegate deleg
+			var name = state is Delegate deleg
 				? deleg.ToSimpleString()
-				: next.State.ToString();
+				: state.ToString();
 
 			Log.Warning( $"A task has been running without yielding for more than {MaxTimeBetweenYieldsMillis}ms: {name}" );
 		}
@@ -426,9 +428,13 @@ internal class ExpirableSynchronizationContext : SynchronizationContext
 	/// </summary>
 	internal static bool IsProcessing => _sCurrentProcessingContext != null;
 
+	/// <summary>
+	/// A job the watchdog looks at. Its <see cref="State"/> goes when it completes: the watchdog peeks the queue, which keeps
+	/// what it dequeues afterwards in the queue's segment, and a closed game's callback held there kept its scene alive.
+	/// </summary>
 	private class ExecutingJob
 	{
-		public object State { get; init; }
+		public object State { get; set; }
 		public TimeSpan StartTime { get; init; }
 		public bool IsCompleted { get; set; }
 	}
@@ -493,7 +499,11 @@ internal class ExpirableSynchronizationContext : SynchronizationContext
 				{
 					if ( enterContext ) contextScope.Dispose();
 
-					job?.IsCompleted = true;
+					if ( job is not null )
+					{
+						job.IsCompleted = true;
+						job.State = null;
+					}
 
 					if ( data.Source != this )
 					{
@@ -519,6 +529,10 @@ internal class ExpirableSynchronizationContext : SynchronizationContext
 	// Keyed by the runtime's state machine box type, one per async method, so a lookup reads the target's type and allocates nothing
 	static ProfileScope GetContinuationProfileScope( Data data )
 	{
+		// Task.Yield normally posts the runtime's state machine box directly.
+		if ( data.State is Task box && GetTaskBoxProfileScope( box.GetType() ) is { } yieldScope )
+			return yieldScope;
+
 		if ( data.State is not Action action ) return ProfileCallbackScopes.ForMethod( data.Callback.Method );
 
 		var targetType = action.Target?.GetType();
@@ -543,6 +557,24 @@ internal class ExpirableSynchronizationContext : SynchronizationContext
 
 		if ( targetType is not null && targetType.Name.Contains( "StateMachineBox" ) ) StateMachineProfileScopes.AddOrUpdate( targetType, scope );
 		return scope;
+	}
+
+	static ProfileScope GetTaskBoxProfileScope( Type boxType )
+	{
+		if ( StateMachineProfileScopes.TryGetValue( boxType, out var cached ) ) return cached;
+		try
+		{
+			if ( !boxType.IsGenericType || boxType.DeclaringType != typeof( AsyncTaskMethodBuilder<> ) ) return null;
+			if ( boxType.GenericTypeArguments is not [_, var machineType] || !typeof( IAsyncStateMachine ).IsAssignableFrom( machineType ) ) return null;
+			var scope = StateMachineProfileScope( machineType );
+			if ( scope is not null ) StateMachineProfileScopes.AddOrUpdate( boxType, scope );
+			return scope;
+		}
+		catch ( Exception )
+		{
+			// Runtime-internal name discovery must never prevent a continuation from running.
+			return null;
+		}
 	}
 
 	static ProfileScope StateMachineProfileScope( Type machineType )

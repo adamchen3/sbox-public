@@ -32,7 +32,7 @@ public sealed class PointLightEntity : Component, IPlayerControllable, Global.IC
 	/// <summary>
 	/// The radius affected by the light.
 	/// </summary>
-	[Property, Title( "#entity.property.radius" ), Description( "#entity.description.radius" ), Range( 0, 1000 ), Step( 1 ), ClientEditable, Group( "#entity.group.light" )]
+	[Property, Title( "#entity.property.radius" ), Description( "#entity.description.radius" ), Range( 0, 10000 ), Step( 1 ), ClientEditable, Group( "#entity.group.light" )]
 	public float Radius { get; set { field = value; UpdateLight(); } }
 
 	/// <summary>
@@ -127,7 +127,7 @@ public sealed class PointLightEntity : Component, IPlayerControllable, Global.IC
 	/// <summary>
 	/// Toggles on a rising edge, or stays on while the key or signal is held.
 	/// </summary>
-	[SignalInput( Id = nameof( Toggle ), Name = "#entity.signal.light_trigger", Default = true )]
+	[SignalInput.Bool( Id = nameof( Toggle ), Name = "#entity.signal.light_trigger", Default = true )]
 	public void ToggleSignal( bool down )
 	{
 		if ( IsProxy ) return;

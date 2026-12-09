@@ -10,6 +10,7 @@ using MenuProject.Overlay.Overlays;
 using MenuProject.Platform;
 using Sandbox;
 using Sandbox.Audio;
+using Sandbox.Diagnostics;
 using Sandbox.Internal;
 using Sandbox.UI.Construct;
 using Sandbox.UI.Dev;
@@ -21,10 +22,13 @@ public partial class MenuSystem : IMenuSystem
 
 	DevLayer Dev;
 
-	public Action<Package> OnPackageSelected { get; set; }
-
+	/// <summary>
+	/// Create the platform menu and its overlays on startup or menu reload.
+	/// </summary>
 	public void Init()
 	{
+		using var scope = ProfileScope.Open( "MenuSystem.Init" );
+
 		Instance = this;
 
 		// Whatever the last run was on goes, before anything that asks is made
@@ -173,6 +177,11 @@ public partial class MenuSystem : IMenuSystem
 	public void OnPartyInvite( Friend from, Action accept, Action decline )
 	{
 		PartyInviteToast.Show( from, accept, decline );
+	}
+
+	public void OnPartyJoinRequest( Friend from, Action accept, Action decline )
+	{
+		PartyInviteToast.ShowJoinRequest( from, accept, decline );
 	}
 
 	public bool ForceCursorVisible => DeveloperMode.Open || ChatOverlay.IsOpen;

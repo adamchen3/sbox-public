@@ -27,7 +27,7 @@ public class ImageFileGenerator : TextureGenerator
 	public int MaxSize { get; set; } = 4096;
 
 	/// <summary>
-	/// Store the image losslessly, without block compression or mips. For pixel art and UI that compression artifacts would spoil;
+	/// Store the image losslessly, without block compression. For pixel art and UI that compression artifacts would spoil;
 	/// otherwise the texture is compressed, which is much smaller on disk and in memory.
 	/// </summary>
 	public bool Lossless { get; set; }
@@ -202,6 +202,7 @@ public class ImageFileGenerator : TextureGenerator
 			if ( bitmap is null )
 				throw new System.IO.InvalidDataException( $"Could not decode image '{filePath}'." );
 
+			// Only when there's cropping: a crop draws through a canvas, which loses the colour of fully transparent pixels
 			var newRect = new Rect( cropping.Left, cropping.Top, bitmap.Width - cropping.Right - cropping.Left, bitmap.Height - cropping.Bottom - cropping.Top );
 			if ( !cropping.IsNearlyZero() && newRect.Width > 0 && newRect.Height > 0 )
 			{

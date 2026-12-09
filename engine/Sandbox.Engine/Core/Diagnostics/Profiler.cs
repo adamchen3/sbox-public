@@ -141,6 +141,9 @@ internal static partial class Profiler
 		public int GpuPassesLost { get; init; }
 		// Instance labels by Span.Label; 0 is no label
 		public string[] Labels { get; init; } = [null];
+		public NetworkSample[] Network { get; init; } = [];
+		// Messages past MaxNetworkSamples
+		public int NetworkLost { get; init; }
 
 		public string LabelOf( in Span span ) => span.Label > 0 && span.Label < Labels.Length ? Labels[span.Label] : null;
 		// "Scope · label" for one instance
@@ -164,14 +167,19 @@ internal static partial class Profiler
 		static readonly System.Collections.Concurrent.ConcurrentStack<PendingSpan[]> PagePool = new();
 		readonly List<PendingSpan[]> _pages = new();
 		public int Count { get; private set; }
-		public int NextAllocationBytes => Count % PageSize == 0 ? PageSize * PendingSpanBytes : 0;
+		public int NextAllocationBytes => Count == _pages.Count * PageSize ? PageSize * PendingSpanBytes : 0;
 		public ref PendingSpan this[int index] => ref _pages[index / PageSize][index % PageSize];
 
 		public void Add( PendingSpan span )
 		{
-			if ( Count % PageSize == 0 ) _pages.Add( PagePool.TryPop( out var page ) ? page : GC.AllocateUninitializedArray<PendingSpan>( PageSize ) );
+			if ( NextAllocationBytes != 0 ) _pages.Add( PagePool.TryPop( out var page ) ? page : GC.AllocateUninitializedArray<PendingSpan>( PageSize ) );
 			this[Count++] = span;
 		}
+
+		/// <summary>
+		/// Reuse the last slot when the analytic discards a short leaf scope.
+		/// </summary>
+		public void RemoveLast() => Count--;
 
 		public void Dispose()
 		{
@@ -199,6 +207,11 @@ internal static partial class Profiler
 		public long Id;
 		public uint Session;
 		public ulong Start, Deadline, DroppedAtStart;
+
+		/// <summary>
+		/// Shorter leaf calls are discarded while recording an analytic. Developer captures retain every call.
+		/// </summary>
+		public ulong MinimumSpanTicks;
 		public int Events, EventLimit, SpanCount;
 		public bool MemoryBounded;
 		public volatile bool LimitReached;
@@ -220,9 +233,9 @@ internal static partial class Profiler
 		public readonly List<(ulong Ticks, long Bytes)> FrameAllocations = new( 4096 );
 		public readonly List<RawCounters> Counters = new( 4096 );
 		public readonly List<RawGpuSpan> GpuSpans = new();
-		// Each GPU frame's first host submit and its GPU time
+		// Each GPU frame's host begin time and its GPU busy time
 		public readonly List<(ulong HostTicks, float Ms)> GpuFrameTimes = new();
-		public ulong GpuFrame, GpuStopTicks;
+		public ulong GpuStopTicks;
 		public int GpuFrames, GpuFramesAtStop, GpuLost;
 		// GPU passes held for an in-memory capture, which count against its instance limit
 		public volatile int GpuReserved;
@@ -232,6 +245,12 @@ internal static partial class Profiler
 		// Locked: any thread logs
 		public readonly List<RawMarker> Markers = new();
 		public int MarkersLost;
+		// Locked: any thread sends and receives. Counted since NetworkFlushed, then moved to NetworkSamples at a frame boundary
+		public readonly Dictionary<NetworkKey, (int Count, long Bytes)> NetworkPending = new();
+		public readonly Lock NetworkLock = new();
+		public readonly List<NetworkSample> NetworkSamples = new( 4096 );
+		public ulong NetworkFlushed;
+		public int NetworkLost;
 		public bool FrameAllocationsDone;
 		public readonly TaskCompletionSource<Capture> Completion = new( TaskCreationOptions.RunContinuationsAsynchronously );
 
@@ -291,6 +310,13 @@ internal static partial class Profiler
 					ref var span = ref spans[stack[j].Index];
 					span.End = e.Ticks;
 					span.Incomplete |= j != i;
+
+					// Analytics retain slow calls. A short leaf can reuse its slot without changing any parent index.
+					if ( MinimumSpanTicks != 0 && stack[j].Index == spans.Count - 1 && e.Ticks - span.Start < MinimumSpanTicks )
+					{
+						spans.RemoveLast();
+						SpanCount--;
+					}
 				}
 				stack.RemoveRange( i, stack.Count - i );
 				break;
@@ -318,13 +344,14 @@ internal static partial class Profiler
 			throw new ArgumentOutOfRangeException( nameof( seconds ), "Capture duration must be between 0.05 and 10 seconds, or open-ended." );
 		if ( eventLimit < 2 || eventLimit > MaxEvents ) throw new ArgumentOutOfRangeException( nameof( eventLimit ) );
 
-		Scratch ??= new NativeEvent[RingCapacity];
-		ListenToLogs();
-		Drain( null ); // Discards old sessions and releases retired thread slots
-
 		int instanceLimit;
 		lock ( HistoryLock ) instanceLimit = ReserveInstances();
 		if ( instanceLimit == 0 ) throw new InvalidOperationException( "The captures open in the devtools profiler use the whole memory budget. Increase profiler_memory_mb." );
+
+		activeAnalytic?.StopProfile( "preempted" );
+		Scratch ??= new NativeEvent[RingCapacity];
+		ListenToLogs();
+		Drain( null ); // Discards old sessions and releases retired thread slots
 
 		var builder = new Builder
 		{
@@ -340,6 +367,7 @@ internal static partial class Profiler
 			// Set up before the capture starts, so its calibration allocation isn't recorded
 			builder.GcPauses = StartGcPauses();
 			builder.Start = Native.Now();
+			builder.NetworkFlushed = builder.Start;
 			builder.Deadline = float.IsPositiveInfinity( seconds ) ? ulong.MaxValue : builder.Start + (ulong)(seconds * Native.Frequency());
 			builder.Archive?.SetStart( builder.Start );
 		}
@@ -350,28 +378,34 @@ internal static partial class Profiler
 			throw;
 		}
 
-		builder.DroppedAtStart = Native.DroppedEvents();
-		// True whenever a native session is live, so threads claim their ring in Attach, not inside GC-suppressed Begin
-		IsRecording = true;
-		builder.Session = Native.Start();
 		_builder = builder;
-		ScopesActive = true;
-
-		if ( collector )
+		try
 		{
-			builder.Collector = new Thread( () => Collect( builder ) ) { IsBackground = true, Name = "Profiler collector" };
-			try { builder.Collector.Start(); }
-			catch
-			{
-				StopRecording();
-				_builder = null;
-				builder.GcPauses?.Dispose();
-				if ( builder.Archive is not null ) _ = Task.Run( builder.Archive.Abort );
-				throw;
-			}
+			StartRecording( builder, collector );
+		}
+		catch
+		{
+			StopRecording();
+			_builder = null;
+			builder.GcPauses?.Dispose();
+			if ( builder.Archive is not null ) _ = Task.Run( builder.Archive.Abort );
+			throw;
 		}
 
 		return builder.Completion.Task;
+	}
+
+	static void StartRecording( Builder builder, bool collector, int intervalMs = 1 )
+	{
+		builder.DroppedAtStart = Native.DroppedEvents();
+		// Threads claim their ring in Attach, before their first GC-suppressed Begin.
+		IsRecording = true;
+		builder.Session = Native.Start();
+		ScopesActive = true;
+
+		if ( !collector ) return;
+		builder.Collector = new Thread( () => Collect( builder, intervalMs ) ) { IsBackground = true, Name = "Profiler collector" };
+		builder.Collector.Start();
 	}
 
 	static void StopRecording()
@@ -381,14 +415,14 @@ internal static partial class Profiler
 		ScopesActive = Native.ScopesActive();
 	}
 
-	static void Collect( Builder builder )
+	static void Collect( Builder builder, int intervalMs )
 	{
 		try
 		{
 			while ( !builder.StopCollector.IsSet && !builder.Finished )
 			{
 				lock ( CollectorLock ) DrainMeasured( builder );
-				builder.StopCollector.Wait( 1 );
+				builder.StopCollector.Wait( intervalMs );
 			}
 		}
 		catch ( Exception e ) { builder.CollectorError = e; }
@@ -420,6 +454,7 @@ internal static partial class Profiler
 			var now = Native.Now();
 			if ( !builder.FrameAllocationsDone ) builder.FrameAllocations.Add( (now, allocated - builder.ProfilerBytes) );
 			SampleCounters( builder, now );
+			FlushNetwork( builder, now );
 			SampleGpu( builder );
 			builder.ProfilerBytes += GC.GetAllocatedBytesForCurrentThread() - allocated;
 			builder.FrameAllocationsDone |= builder.LimitReached;
@@ -448,6 +483,7 @@ internal static partial class Profiler
 		builder.Collector?.Join();
 		builder.StopCollector.Dispose();
 		if ( builder.RecordingEnd != 0 ) end = builder.RecordingEnd;
+		FlushNetwork( builder, end );
 		_finishing = builder;
 		_builder = null;
 
@@ -467,7 +503,7 @@ internal static partial class Profiler
 			var snapshotMs = Stopwatch.GetElapsedTime( snapshotStart ).TotalMilliseconds;
 			void FinishNow() => Task.Run( () => FinishOnWorker( builder, end, dropped, clockToMs, sites, labels, threads, snapshotMs ) );
 			// The last frames' GPU results come in over the next frames, also for a capture that stopped before its first
-			if ( !GpuProfilerStats.Enabled || _shuttingDown ) FinishNow();
+			if ( !GpuPasses || !GpuProfilerStats.Enabled || _shuttingDown ) FinishNow();
 			else
 			{
 				builder.GpuStopTicks = Native.Now();
@@ -495,6 +531,7 @@ internal static partial class Profiler
 		try
 		{
 			_shuttingDown = true;
+			activeAnalytic?.StopProfile( "shutdown" );
 			StopCapture();
 			if ( _gpuDraining is { } draining )
 			{
@@ -521,7 +558,7 @@ internal static partial class Profiler
 			if ( builder.Archive is not null )
 			{
 				var metadata = new Capture( builder.Id, (end - builder.Start) * clockToMs, dropped, false, 0, threads, sites, [], [] )
-				{ ThreadSpans = threads.ToDictionary( x => x.Key, _ => ArraySegment<Span>.Empty ), Labels = labels, CounterSamples = counters, MarkersLost = markersLost, Gpu = RecordedGpu( builder ) };
+				{ ThreadSpans = threads.ToDictionary( x => x.Key, _ => ArraySegment<Span>.Empty ), Labels = labels, CounterSamples = counters, MarkersLost = markersLost, Gpu = RecordedGpu( builder ), Network = builder.NetworkSamples.ToArray(), NetworkLost = builder.NetworkLost };
 				metadata = metadata with { Markers = ResolveMarkers( metadata, markers, builder.Start, end, clockToMs ) };
 				try { archiveFile = builder.Archive.Finish( metadata, end ); }
 				catch ( Exception e ) { storageError = e.Message; }
@@ -548,6 +585,8 @@ internal static partial class Profiler
 				CounterSamples = counters.Where( x => x.Ms <= capture.DurationMs + 0.001 ).ToArray(),
 				Markers = ResolveMarkers( capture, markers, builder.Start, captureEnd, clockToMs ),
 				MarkersLost = markersLost,
+				Network = builder.NetworkSamples.Where( x => x.StartMs < capture.DurationMs ).ToArray(),
+				NetworkLost = builder.NetworkLost,
 				GpuPassesLost = builder.GpuLost,
 				Overhead = new( builder.DrainCount, drains.P50Ms, drains.P95Ms, builder.MaxDrainMs, snapshotMs, Stopwatch.GetElapsedTime( start ).TotalMilliseconds )
 			};

@@ -24,9 +24,25 @@ public static partial class Networking
 	internal static void StopThread()
 	{
 		_isClosing = true;
+		_systemSet.Set();
 		_thread?.Join( 500 );
 		_thread = null;
 	}
+
+	// Set when a session starts, a lobby socket registers, or the thread is told to stop: with nothing to pump, the thread
+	// sleeps on this rather than waking every millisecond. No spinning before it sleeps: it waits for work, not the next step.
+	static readonly ManualResetEventSlim _systemSet = new( false, 0 );
+
+	internal static void WakeThread() => _systemSet.Set();
+
+	// Set once a frame has queued its messages, so they go out now rather than after the thread's next sleep. A sleep is
+	// 15.6 ms when Windows ignores our timer resolution, like for a minimized game.
+	static readonly ManualResetEventSlim _sendsQueued = new( false, 0 );
+
+	/// <summary>
+	/// Have the network thread send what's queued now.
+	/// </summary>
+	internal static void SendQueuedNow() => _sendsQueued.Set();
 
 	internal static Lock NetworkThreadLock = new Lock();
 
@@ -38,6 +54,15 @@ public static partial class Networking
 			{
 				var system = System;
 
+				// Lobby sockets outlive their session while they drain queued messages
+				if ( system is null && !Network.SteamLobbySocket.HasNetworkThreadSockets )
+				{
+					// Reset first, then look again: work added in between has set it since, so the wait returns at once
+					_systemSet.Reset();
+					if ( System is null && !Network.SteamLobbySocket.HasNetworkThreadSockets && !_isClosing ) _systemSet.Wait( 1000 );
+					continue;
+				}
+
 				if ( system is not null )
 				{
 					lock ( NetworkThreadLock )
@@ -48,7 +73,8 @@ public static partial class Networking
 
 				Network.SteamLobbySocket.ProcessLobbyMessagesInThread();
 
-				Thread.Sleep( 1 );
+				_sendsQueued.Wait( 1 );
+				_sendsQueued.Reset();
 			}
 
 			Network.SteamLobbySocket.ProcessLobbyMessagesInThread();

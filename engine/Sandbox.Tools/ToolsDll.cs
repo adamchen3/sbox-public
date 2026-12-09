@@ -54,8 +54,13 @@ internal class ToolsDll : IToolsDll
 		}
 	}
 
+	/// <summary>
+	/// Initialize editor services and register the tools assembly.
+	/// </summary>
 	public void Bootstrap()
 	{
+		using var timing = ProfileScope.Open( "ToolsDll.Bootstrap" );
+
 		EditorEvent.Init();
 		EditorEvent.RegisterAssembly( Global.Assembly );
 
@@ -71,6 +76,9 @@ internal class ToolsDll : IToolsDll
 		Mixer.ResetToDefault();
 
 		EditorShortcuts.RegisterShortcuts();
+
+		// A lost Borealis.Vulkan device saves copies of unsaved scenes before the editor exits
+		BorealisVulkanDeviceLost.SaveRecoveryCopies = SceneRecovery.SaveCopies;
 	}
 
 	/// <summary>
@@ -98,6 +106,8 @@ internal class ToolsDll : IToolsDll
 		EditorScene.SaveState();
 		EditorCookie?.Save();
 		ProjectCookie?.Save();
+
+		EditorUtility.RestartIfRequested();
 	}
 
 	public void RunEvent( string name ) => EditorEvent.Run( name );
@@ -110,10 +120,13 @@ internal class ToolsDll : IToolsDll
 	/// this method exists because we can't access the scene editor session from GameMenuDll to render cameras in the game viewport FROM the editor scene
 	/// and we probably don't want to either
 	/// </summary>
+	public void OnRenderAhead() => SceneRenderingWidget.PreFrameAhead();
+
 	public void OnRender()
 	{
-		SceneRenderingWidget.RenderAll();
+		// Panel surfaces first: the game view's frame, drawn last, goes to the render thread
 		PanelSurfaceWidget.RenderAll();
+		SceneRenderingWidget.RenderAll();
 	}
 
 	public bool ConsoleFocus()
@@ -158,14 +171,11 @@ internal class ToolsDll : IToolsDll
 		//
 		// Compile our base projects first
 		//
-		using ( var _ = Sandbox.Engine.Bootstrap.StartupTiming?.ScopeTimer( "Tools - Compile Base Projects" ) )
+		if ( !await Project.CompileAsync() )
 		{
-			if ( !await Project.CompileAsync() )
-			{
-				// If we can't compile base projects, bail - everything will be fucked
-				// Doesn't need to be descriptive because it's either we've fucked it, or the user has edited base files and fucked it.
-				throw new System.Exception( "Base projects failed to compile. Can't continue. (Check log file)" );
-			}
+			// If we can't compile base projects, bail - everything will be fucked
+			// Doesn't need to be descriptive because it's either we've fucked it, or the user has edited base files and fucked it.
+			throw new System.Exception( "Base projects failed to compile. Can't continue. (Check log file)" );
 		}
 
 		// Rebuild content path now because some projects are added during bootstrap
@@ -381,7 +391,12 @@ internal class ToolsDll : IToolsDll
 		{
 			var playWidget = GameMode.PlayWidget;
 			var window = playWidget is not null ? GameMode.PlayWindow : WindowInput.GetEditorMainWindow();
-			return new( window, playWidget?.SwapChain ?? default, RenderSettings.Instance.VSync );
+
+			// No SDL window wraps the play widget here (Linux, macOS): its size and scale are Qt's to give
+			if ( playWidget is not null && window == IntPtr.Zero )
+				return new( window, RenderSettings.Instance.VSync, playWidget.Size * playWidget.DpiScale, playWidget.DpiScale );
+
+			return new( window, RenderSettings.Instance.VSync );
 		}
 	}
 

@@ -13,6 +13,8 @@ namespace Sandbox;
 
 internal partial class GameInstanceDll : Engine.IGameInstanceDll
 {
+	static readonly ProfileScope ResetEnvironmentScope = new( "GameInstanceDll.ResetEnvironment" );
+
 	public static GameInstanceDll Current { get; private set; }
 
 	public static GameInstance gameInstance;
@@ -36,8 +38,13 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 	private CancellationTokenSource _loadGameCts;
 	private Task<bool> _loadGameTask;
 
+	/// <summary>
+	/// Set up the game context, file mounts and package loader.
+	/// </summary>
 	public void Bootstrap()
 	{
+		using var timing = ProfileScope.Open( "GameInstanceDll.Bootstrap" );
+
 		Current = this;
 		Sandbox.WorkshopItems.Current = WorkshopItems;
 
@@ -91,6 +98,7 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 	public async Task Initialize()
 	{
 		ResetEnvironment();
+
 		Networking.StartThread();
 
 		if ( !Application.IsStandalone && !Application.IsEditor )
@@ -141,9 +149,14 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 	/// </summary>
 	public void ResetEnvironment()
 	{
+		using var timing = ResetEnvironmentScope.Start();
+
 		var hadPreviousEnvironment = gameLoadStarted || gameInstance is not null || DidMountNetworkedFiles
 			|| AssemblyEnroller?.GetLoadedAssemblies().Length > 0;
 		gameLoadStarted = false;
+
+		// The menu's resources after the last close's rescan, before anything is unmounted or mounted again
+		IMenuDll.Current?.FinishReset();
 
 		// The menu loaded its resources moments ago during startup, so there is nothing to reset yet. Nor when no package
 		// has been mounted or unmounted since the last reset: closing a game resets and starting the next one does again.
@@ -190,7 +203,7 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 
 		CodeArchiveTable.Reset();
 		ScriptTable.Reset();
-		NetworkScriptsReady = false;
+		_initialNetworkScriptsPublished = false;
 		DidLoadNetworkedResources = false;
 		NetworkedSmallFiles.Reset();
 		NetworkedConfigFiles.Reset();
@@ -454,6 +467,8 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 	/// </summary>
 	private void LeaveGame( bool disconnect )
 	{
+		// The game's last frame is drawn before anything it draws goes (docs/reference/borealis-render-thread.md)
+		Sandbox.Engine.GameWindow.Current?.JoinRenderThread();
 		Analytics.GameClosed();
 		using var scope = GlobalContext.GameScope();
 
@@ -761,7 +776,22 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 
 		if ( !Application.IsDedicatedServer && !Application.IsStandalone )
 		{
-			// Get the stats ready
+			await Task.Yield();
+			LoadingScreen.Title ??= "Loading..";
+
+			if ( !Application.IsEditor )
+			{
+				var package = await Package.FetchAsync( ident, false ).WaitAsync( ct );
+				if ( ct.IsCancellationRequested ) return;
+
+				if ( package is { TypeName: "game" } )
+				{
+					LoadingScreen.Media = package.LoadingScreen.MediaUrl;
+					LoadingScreen.Package = package;
+				}
+			}
+
+			// Get the stats ready. They find the game by its Workshop ID, so this needs the fetched package.
 			var s = Sandbox.Services.Stats.GetGlobalStats( ident );
 			if ( !s.IsRefreshing )
 			{
@@ -773,22 +803,6 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 			if ( !playerStats.IsRefreshing )
 			{
 				_ = playerStats.Refresh();
-			}
-
-			await Task.Yield();
-			LoadingScreen.Title ??= "Loading..";
-
-			// Let the loading screen and the game's art come in before the main thread starts blocking
-			if ( !Application.IsEditor )
-			{
-				if ( await Package.FetchAsync( ident, false ).WaitAsync( ct ) is { TypeName: "game" } package && !ct.IsCancellationRequested )
-				{
-					LoadingScreen.Media = package.LoadingScreen.MediaUrl;
-					LoadingScreen.Package = package;
-				}
-
-				await LoadingScreen.WaitForIntro( ct );
-				if ( ct.IsCancellationRequested ) return;
 			}
 		}
 
@@ -873,6 +887,12 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 			//
 			if ( flags.Contains( GameLoadingFlags.Host ) )
 			{
+				if ( GlobalContext.Current.ExistingScripting is { } scripting )
+				{
+					Api.Activity.LoadStage( "scripts" );
+					await scripting.PrepareStartupMethodsAsync( ct );
+					ct.ThrowIfCancellationRequested();
+				}
 				Api.Activity.LoadStage( "scene" );
 
 				// The scene loads synchronously, so the title shown until it returns is whatever the last frame drew
@@ -1048,6 +1068,7 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 				return;
 			}
 
+			project.IsServerProject = Application.IsDedicatedServer;
 			gameIdent = project.Package.FullIdent;
 		}
 

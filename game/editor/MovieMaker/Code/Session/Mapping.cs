@@ -127,9 +127,9 @@ partial class Session
 
 		foreach ( var child in go.Children )
 		{
-			if ( GetTrack( child ) is IProjectTrackInternal { Parent: null } childTrack )
+			if ( GetTrack( child ) is IProjectTrack { Parent: null } childTrack )
 			{
-				((IProjectTrackInternal)track).AddChild( childTrack );
+				Project.SetParent( childTrack, track );
 			}
 		}
 
@@ -395,6 +395,8 @@ file static class PlayerControllerExtensions
 
 	public static void MovieEditorFixedUpdate( this PlayerController controller )
 	{
+		if ( controller.Mode is null ) return;
+
 		IScenePhysicsEvents physicsEvents = controller;
 
 		physicsEvents.PrePhysicsStep();

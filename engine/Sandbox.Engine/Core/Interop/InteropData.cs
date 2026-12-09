@@ -69,6 +69,22 @@ internal readonly struct InteropData
 	}
 
 	/// <summary>
+	/// As <see cref="TakeString"/>, through <see cref="Interop.GetCachedString(IntPtr, int)"/>: for the short names native
+	/// returns again and again, so a repeat allocates nothing.
+	/// </summary>
+	internal string TakeCachedString()
+	{
+		try
+		{
+			return Interop.GetCachedString( data, byteLength );
+		}
+		finally
+		{
+			Free();
+		}
+	}
+
+	/// <summary>
 	/// Copy the native bytes into a managed array and release any owned storage.
 	/// </summary>
 	internal unsafe T[] TakeArray<T>() where T : unmanaged
@@ -78,8 +94,8 @@ internal readonly struct InteropData
 			if ( data == IntPtr.Zero )
 				return null;
 
-			if ( byteLength % sizeof( T ) != 0 )
-				throw new InvalidOperationException( $"Native byte length {byteLength} is not a multiple of {sizeof( T )}." );
+			if ( byteLength < 0 || byteLength % sizeof( T ) != 0 )
+				throw new InvalidOperationException( $"Native byte length {byteLength} is invalid for element size {sizeof( T )}." );
 
 			return new ReadOnlySpan<T>( (void*)data, byteLength / sizeof( T ) ).ToArray();
 		}

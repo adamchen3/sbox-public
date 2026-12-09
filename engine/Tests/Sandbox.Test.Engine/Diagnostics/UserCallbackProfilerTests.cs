@@ -58,7 +58,7 @@ public class UserCallbackProfilerTests : SceneTest
 		list.Run();
 		CollectionAssert.AreEqual( new[] { 1, 2 }, calls );
 		var result = Finish();
-		CollectionAssert.AreEquivalent( new[] { "System.MySystem.EarlyUpdate", "System.MySystem.LateUpdate" }, result.Sites.Select( x => x.Name ).ToArray() );
+		CollectionAssert.AreEquivalent( new[] { "System.MySystem.EarlyUpdate", "System.MySystem.LateUpdate" }, result.Sites.Select( x => x.Name ).Where( x => x.StartsWith( "System.MySystem." ) ).ToArray() );
 	}
 
 	[TestMethod]
@@ -87,10 +87,14 @@ public class UserCallbackProfilerTests : SceneTest
 	public void QueuedWorkHasItsMethodAsParent()
 	{
 		capture = Profiler.StartCapture( 10 );
-		Task.Run( () => MainThread.Queue( QueuedWork ) ).GetAwaiter().GetResult();
+		// Pool threads can retain the main-thread marker from earlier scene tests.
+		var worker = new Thread( () => MainThread.Queue( QueuedWork ) ) { IsBackground = true };
+		worker.Start();
+		Assert.IsTrue( worker.Join( TimeSpan.FromSeconds( 5 ) ), "The worker did not enqueue its callback." );
 		MainThread.RunMainThreadQueues();
 		var result = Finish();
 		var body = result.Spans.Single( x => result.Sites.Single( s => s.Id == x.ScopeId ).Name == "Test.UserCallback.Body" );
+		Assert.IsTrue( body.Parent >= 0, "Queued work must have a callback scope as its parent." );
 		var parent = result.Spans[body.Parent];
 		StringAssert.Contains( result.Sites.Single( x => x.Id == parent.ScopeId ).Name, nameof( QueuedWork ) );
 	}
@@ -101,8 +105,16 @@ public class UserCallbackProfilerTests : SceneTest
 		using var cpu = Body.Start();
 	}
 
+	static async Task ResumeAfterYield()
+	{
+		await Task.Yield();
+		using var cpu = Body.Start();
+	}
+
 	[TestMethod]
-	public void AsyncContinuationIsNamedAndEndsBeforeReturningToQueue()
+	[DataRow( false )]
+	[DataRow( true )]
+	public void AsyncContinuationIsNamedAndEndsBeforeReturningToQueue( bool useYield )
 	{
 		var context = new ExpirableSynchronizationContext( false );
 		var previous = SynchronizationContext.Current;
@@ -111,7 +123,7 @@ public class UserCallbackProfilerTests : SceneTest
 		try
 		{
 			SynchronizationContext.SetSynchronizationContext( context );
-			pending = ResumeAfterSignal( signal.Task );
+			pending = useYield ? ResumeAfterYield() : ResumeAfterSignal( signal.Task );
 		}
 		finally { SynchronizationContext.SetSynchronizationContext( previous ); }
 		capture = Profiler.StartCapture( 10 );
@@ -119,7 +131,8 @@ public class UserCallbackProfilerTests : SceneTest
 		context.ProcessQueue();
 		Assert.IsTrue( pending.IsCompletedSuccessfully );
 		var result = Finish();
-		var site = result.Sites.Single( x => x.Name.EndsWith( $"{nameof( ResumeAfterSignal )}.Continuation" ) );
+		var method = useYield ? nameof( ResumeAfterYield ) : nameof( ResumeAfterSignal );
+		var site = result.Sites.Single( x => x.Name.EndsWith( $"{method}.Continuation" ) );
 		var continuation = result.Spans.Single( x => x.ScopeId == site.Id );
 		var body = result.Spans.Single( x => result.Sites.Single( s => s.Id == x.ScopeId ).Name == "Test.UserCallback.Body" );
 		Assert.AreEqual( continuation.Index, body.Parent );

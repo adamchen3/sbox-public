@@ -20,7 +20,7 @@ internal sealed partial class PackageLoader : IDisposable
 	private ILHotload ILHotload { get; set; }
 	internal HotloadManager HotloadManager { get; private set; }
 	private bool retryPackageMigration;
-	private Assembly retainedScriptAssembly;
+	private Assembly[] retainedScriptAssemblies;
 	private List<LoadedAssembly> IncomingThisHotload { get; } = new();
 
 	/// <summary>
@@ -78,7 +78,7 @@ internal sealed partial class PackageLoader : IDisposable
 
 		OnAfterHotload = null;
 		retryPackageMigration = false;
-		retainedScriptAssembly = null;
+		retainedScriptAssemblies = null;
 
 		Loaded.Clear();
 		Loaded = null;
@@ -89,6 +89,12 @@ internal sealed partial class PackageLoader : IDisposable
 
 		// The runtime's cache of reflected generic instantiations would keep the contexts alive
 		ReflectionUtility.ForgetCollectibleMethodInstantiations();
+
+		// So would System.Text.Json's metadata for the game's types, cached in the engine's serializer options
+		ReflectionUtility.ForgetSerializerTypes();
+
+		// And the runtime's timers, for the games' plain delays still waiting
+		Tasks.ClosedGameDelays.Drop();
 
 		ILHotload?.Dispose();
 		ILHotload = null;
@@ -141,13 +147,28 @@ internal sealed partial class PackageLoader : IDisposable
 			}
 		}
 
+		// Package order alone can load an assembly before one it references: a library whose code references its game
+		// (compiler AssemblyReferences) sorts ahead of that game, because the game depends on its libraries. Loaded
+		// first, it resolves the game by name to the previous version and keeps those stale types. Ordering the whole
+		// batch by assembly references fixes that; package order is kept wherever assemblies don't depend on each other.
+		var batch = new List<(PackageManager.ActivePackage ap, string filename)>();
+		var orderer = new AssemblyOrderer();
+
 		foreach ( var e in Package.SortByReferences( changedPackageDlls, x => x.ap.Package ) )
 		{
 			// don't load editor dlls here unless we're in tools mode
 			if ( e.filename.EndsWith( ".editor.dll", StringComparison.OrdinalIgnoreCase ) && !ToolsMode )
 				continue;
 
-			var result = LoadAssemblyFromPackage( e.ap, e.filename, skipUnchanged: true );
+			orderer.Add( batch.Count.ToString(), e.ap.AssemblyFileSystem.ReadAllBytes( e.filename ).ToArray() );
+			batch.Add( e );
+		}
+
+		foreach ( var (index, bytes) in orderer.GetDependencyOrdered() )
+		{
+			var e = batch[int.Parse( index )];
+
+			var result = LoadAssemblyFromPackage( e.ap, e.filename, bytes, skipUnchanged: true );
 			if ( result is not null )
 				changedPackages.Add( e.ap );
 
@@ -419,7 +440,10 @@ internal sealed partial class PackageLoader : IDisposable
 		if ( dllBytes is not null )
 		{
 			PackageManager.AssemblyResolver.AddAssembly( dllBytes, assemblyName );
-			loaded.Assembly = LoadContext.LoadWithEmbeds( dllBytes, false );
+			using ( ProfileScope.Open( "Package.LoadAssemblyImage" ) )
+			{
+				loaded.Assembly = LoadContext.LoadWithEmbeds( dllBytes, false );
+			}
 			PackageManager.AssemblyResolver.TrackLoadedImage( loaded.Assembly, dllBytes );
 			loaded.Version = loaded.Assembly?.GetName().Version;
 			loaded.Name = loaded.Assembly?.GetName().Name;
@@ -711,7 +735,7 @@ internal sealed partial class PackageLoader : IDisposable
 	/// A pending package replacement includes the script change in its next swap.
 	/// </summary>
 	/// <returns>The migration error if the replacement was queued but its reference walk was interrupted.</returns>
-	internal Exception ReplaceScriptAssembly( Assembly previous, Assembly incoming )
+	internal Exception ReplaceScriptAssembly( Assembly[] previous, Assembly incoming )
 	{
 		if ( HotloadManager is null )
 		{
@@ -720,10 +744,10 @@ internal sealed partial class PackageLoader : IDisposable
 			throw new ObjectDisposedException( nameof( PackageLoader ) );
 		}
 
-		HotloadManager.Replace( previous, incoming );
+		HotloadManager.ReplaceScriptAssemblies( previous, incoming );
 
 		// If a package is changing too, Tick rebuilds script dependencies and migrates both changes together.
-		if ( previous is null || incoming is null || IncomingThisHotload.Count > 0 || retryPackageMigration )
+		if ( previous.Length == 0 || incoming is null || IncomingThisHotload.Count > 0 || retryPackageMigration )
 		{
 			return null;
 		}
@@ -777,8 +801,11 @@ internal sealed partial class PackageLoader : IDisposable
 			}
 
 			var hotload = HotloadManager.Hotload;
-			if ( scripts is null ) hotload.RetainedAssembly = retainedScriptAssembly;
-			retainedScriptAssembly = null;
+			if ( scripts is null )
+			{
+				hotload.RetainedAssemblies = retainedScriptAssemblies;
+			}
+			retainedScriptAssemblies = null;
 			retryPackageMigration = false;
 
 			try
@@ -795,14 +822,14 @@ internal sealed partial class PackageLoader : IDisposable
 				// Retry an unconsumed batch once, with the same script generation retained during the walk.
 				if ( hotload.GetOutgoingAssemblies().Length > 0 )
 				{
-					retainedScriptAssembly = hotload.RetainedAssembly;
+					retainedScriptAssemblies = hotload.RetainedAssemblies;
 					retryPackageMigration = batch.Length > 0;
 				}
 				log.Warning( e, "Package hotload was incomplete. The replacement packages are available." );
 			}
 			finally
 			{
-				hotload.RetainedAssembly = null;
+				hotload.RetainedAssemblies = null;
 			}
 		}
 	}

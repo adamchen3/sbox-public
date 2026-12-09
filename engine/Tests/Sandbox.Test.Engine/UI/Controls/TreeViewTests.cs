@@ -546,7 +546,7 @@ public class TreeViewTests
 			var tree = new TreeView<System.IO.FileSystemInfo> { Parent = root };
 			tree.Style.Set( "width: 300px; height: 400px;" );
 			tree.Comparer = new PathComparer();
-			tree.Roots = temp.GetFileSystemInfos();
+			tree.Roots = temp.GetFileSystemInfos().OrderBy( x => x.Name, System.StringComparer.Ordinal ).ToArray(); // listed in no particular order off Windows
 			tree.CanExpand = f => f is System.IO.DirectoryInfo;
 			tree.GetChildren = f => f is System.IO.DirectoryInfo d ? d.GetFileSystemInfos() : null;
 			tree.GetParent = f => f is System.IO.DirectoryInfo d ? d.Parent : ((System.IO.FileInfo)f).Directory;
@@ -821,6 +821,30 @@ public class TreeViewTests
 		Assert.IsFalse( second.IsRenaming );
 		Assert.AreEqual( Length.Pixels( 40 ), second.Style.Top );
 		Assert.AreEqual( Length.Pixels( tree.IndentWidth ), second.Style.PaddingLeft );
+	}
+
+	/// <summary>
+	/// Selecting a filtered result works while the old viewport still holds rows from the longer list.
+	/// </summary>
+	[TestMethod]
+	public void SelectingAfterFilteringSkipsRowsWaitingToBeRebound()
+	{
+		var root = CreateRoot();
+		var data = MakeTree( 200, 0, 0 );
+		var tree = CreateTree( root, data );
+		root.Layout();
+		root.Layout();
+		tree.ScrollToRow( 199 );
+		root.Layout();
+		root.Layout();
+		Assert.IsNotNull( tree.GetRowPanel( 199 ) );
+
+		tree.Roots = new[] { data[0] };
+		tree.Select( data[0] );
+		root.Layout();
+		root.Layout();
+		Assert.AreSame( data[0], tree.CursorItem );
+		Assert.AreEqual( 1, tree.ActiveRowCount );
 	}
 
 	[TestMethod]

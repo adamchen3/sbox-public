@@ -85,6 +85,17 @@ public static partial class MenuUtility
 	}
 
 	/// <summary>
+	/// Have we muted this player's voice? Players blocked on Steam are always muted, and you never are.
+	/// </summary>
+	public static bool IsVoiceMuted( SteamId id ) => Platform.VoiceChat.IsMuted( id );
+
+	/// <summary>
+	/// Mute or unmute this player's voice, in every game and in party voice chat. Remembered between sessions.
+	/// Blocking someone on Steam mutes them regardless.
+	/// </summary>
+	public static void SetVoiceMuted( SteamId id, bool muted ) => Platform.VoiceChat.SetMuted( id, muted );
+
+	/// <summary>
 	/// Collect the subtitle lines being spoken right now, from the running game's
 	/// scene (or the menu's own scene when not in a game). Used by the menu's
 	/// subtitle overlay.
@@ -444,6 +455,19 @@ public static partial class MenuUtility
 	}
 
 	/// <summary>
+	/// Ask the leader of a friend's party if you can join.
+	/// </summary>
+	public static bool RequestJoinParty( ulong partyId, ulong ownerSteamId )
+	{
+		return PartyRoom.RequestJoin( partyId, ownerSteamId );
+	}
+
+	/// <summary>
+	/// The party id we currently have an unanswered join request for, or 0 if none.
+	/// </summary>
+	public static ulong PendingPartyJoinRequestId => PartyRoom.PendingJoinRequestPartyId;
+
+	/// <summary>
 	/// The party members shared by this friend, including people outside our friends list.
 	/// Older clients may not share a roster. Requests missing Steam names as they are encountered.
 	/// </summary>
@@ -541,6 +565,16 @@ public static partial class MenuUtility
 	/// once the startup screen has faded. Dispose the returned hold once it's there.
 	/// </summary>
 	public static IDisposable HoldStartupScreen( string status ) => StartupScreen.HoldFor( status );
+
+	/// <summary>
+	/// The engine is waiting for the first usable platform menu frame.
+	/// </summary>
+	public static bool WaitingForStartupMenu => Bootstrap.StartupMenu is not null;
+
+	/// <summary>
+	/// The platform dock is visible and accepts input on this frame, subject to the startup splash.
+	/// </summary>
+	public static void MarkStartupMenuFrame() => Bootstrap.StartupMenu?.ShellReady( Application.FrameCount );
 }
 
 /// <summary>

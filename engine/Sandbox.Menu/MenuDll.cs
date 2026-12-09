@@ -1,11 +1,13 @@
 ﻿using NativeEngine;
 using Sandbox.Engine;
+using Sandbox.Diagnostics;
 using Sandbox.Services;
 using Sandbox.Tasks;
 using Sandbox.UI;
 using Sandbox.Utility;
 using Sandbox.SteamApi;
 using System;
+using Profiler = Sandbox.Diagnostics.Profiler;
 using IMenuSystem = Sandbox.Internal.IMenuSystem;
 using IModalSystem = Sandbox.Modals.IModalSystem;
 
@@ -30,8 +32,13 @@ internal sealed partial class MenuDll : IMenuDll
 	/// </summary>
 	public static ExpirableSynchronizationContext AsyncContext { get; } = new ExpirableSynchronizationContext( false );
 
+	/// <summary>
+	/// Set up the menu context, file mounts and package enroller.
+	/// </summary>
 	public void Bootstrap()
 	{
+		using var timing = ProfileScope.Open( "MenuDll.Bootstrap" );
+
 		using var scope = EnterScope();
 
 		GlobalContext.Current.Reset();
@@ -152,28 +159,27 @@ internal sealed partial class MenuDll : IMenuDll
 			return;
 		}
 
-		{
-			using var tx = Sandbox.Engine.Bootstrap.StartupTiming?.ScopeTimer( "Menu - Fonts" );
-			FontManager.Instance.LoadAll( FileSystem.Mounted );
-		}
+		FontManager.Instance.LoadAll( FileSystem.Mounted );
 
 		if ( !Application.IsEditor )
 		{
-			using ( Sandbox.Engine.Bootstrap.StartupTiming?.ScopeTimer( "Menu - Resources" ) )
-				await LoadResourcesAsync();
+			await LoadResourcesAsync();
 		}
 
 		// The account request has been in flight since the start of Initialize, so loading resources hides most of its latency.
 		if ( AccountUpdateTask is not null )
 		{
-			using var tx = Sandbox.Engine.Bootstrap.StartupTiming?.ScopeTimer( "Menu - Account Update Task" );
+			using var wait = new DisposeAction( Profiler.StartAnalyticWait( "await AccountUpdateTask" ) );
 			await AccountUpdateTask;
 		}
 
 		if ( !string.IsNullOrWhiteSpace( AccountInformation.AvatarJson ) )
 			Avatar.AvatarJson = AccountInformation.AvatarJson;
 
-		IMenuSystem.Current = GlobalContext.Menu.TypeLibrary.Create<IMenuSystem>( "MenuSystem", true );
+		using ( ProfileScope.Open( "TypeLibrary.Create<IMenuSystem>" ) )
+		{
+			IMenuSystem.Current = GlobalContext.Menu.TypeLibrary.Create<IMenuSystem>( "MenuSystem", true );
+		}
 
 		if ( IMenuSystem.Current == null )
 		{
@@ -191,6 +197,10 @@ internal sealed partial class MenuDll : IMenuDll
 
 	public void Exiting()
 	{
+		// Not with a rescan still walking the file system
+		try { resetScan?.Wait(); }
+		catch ( Exception ) { }
+		resetScan = null;
 		steamCallbacksReady = false;
 
 		using ( EnterScope() )
@@ -233,9 +243,26 @@ internal sealed partial class MenuDll : IMenuDll
 		}
 	}
 
-	void LoadResources()
+	// The resource database rescan a game's close started on a worker (Reset), until the menu's resources have loaded after it
+	Task resetScan;
+
+	/// <summary>
+	/// The menu's resources again after a close's rescan (<see cref="Reset"/>), waiting for the scan if it's still running:
+	/// from the menu's tick once it's done, or before anything else is mounted or loaded (a game starting).
+	/// </summary>
+	public void FinishReset()
 	{
-		g_pResourceSystem.InvalidateDatabase();
+		if ( resetScan is not { } scan ) return;
+		resetScan = null;
+
+		try { scan.Wait(); }
+		catch ( Exception e )
+		{
+			Log.Warning( e, "Resource scan failed, scanning again" );
+			g_pResourceSystem.InvalidateDatabase();
+		}
+
+		using var _ = EnterScope();
 		ResourceLoader.LoadAllGameResource( FileSystem.Mounted );
 	}
 
@@ -246,9 +273,15 @@ internal sealed partial class MenuDll : IMenuDll
 
 	async Task LoadResourcesAsync()
 	{
+		using var timing = new DisposeAction( Profiler.StartAnalyticWait( "MenuDll.LoadResourcesAsync" ) );
+
 		// Listing the files doesn't depend on the resource database, so overlap it with the rescan.
 		var fileSystem = FileSystem.Mounted;
-		var files = Task.Run( () => fileSystem.FindFile( "/", "*", true ).ToList() );
+		var files = Task.Run( () =>
+		{
+			using var worker = ProfileScope.Open( "BaseFileSystem.FindFile" );
+			return fileSystem.FindFile( "/", "*", true ).ToList();
+		} );
 
 		// The scan normally started when the native file system came up, so it is usually already finished.
 		var scan = Sandbox.Engine.Bootstrap.TakeResourceScan();
@@ -263,9 +296,9 @@ internal sealed partial class MenuDll : IMenuDll
 			}
 		}
 
-		await ResourceLoader.LoadAllGameResourceAsync( fileSystem, preEnumeratedFiles: files, includeExtension: e => !IsDeferredResource( e ) );
+		await ResourceLoader.LoadAllGameResourceAsync( fileSystem, new() { PreEnumeratedFiles = files, IncludeExtension = e => !IsDeferredResource( e ) } );
 
-		startDeferredResources = () => ResourceLoader.LoadAllGameResourceAsync( fileSystem, preEnumeratedFiles: files, includeExtension: IsDeferredResource );
+		startDeferredResources = () => ResourceLoader.LoadAllGameResourceAsync( fileSystem, new() { PreEnumeratedFiles = files, IncludeExtension = IsDeferredResource } );
 	}
 
 	/// <summary>
@@ -307,6 +340,8 @@ internal sealed partial class MenuDll : IMenuDll
 	public void Tick()
 	{
 		using var _ = EnterScope();
+
+		if ( resetScan is { IsCompleted: true } ) FinishReset();
 
 		if ( startDeferredResources is { } startDeferred && Application.FrameCount > 120 )
 		{
@@ -357,8 +392,11 @@ internal sealed partial class MenuDll : IMenuDll
 		if ( Application.IsEditor )
 			return;
 
-		using var _ = EnterScope();
-		LoadResources();
+		FinishReset();
+
+		// Rescanning walks every mounted file, half a second after Construct: on a worker, as startup's scan is
+		// (Bootstrap.BeginResourceScan), so closing a game doesn't hold the menu's first frame for it
+		resetScan = Task.Run( () => g_pResourceSystem.InvalidateDatabase() );
 	}
 
 
@@ -426,12 +464,8 @@ internal sealed partial class MenuDll : IMenuDll
 		return false;
 	}
 
-	public void OnRender( SwapChainHandle_t swapChain )
-	{
-		using var _ = EnterScope();
-
-		CCameraRenderer.RenderOverlay( swapChain );
-	}
+	// A Borealis.Vulkan game window draws the overlay itself, last in its frame
+	public void OnRender( SwapChainHandle_t swapChain ) { }
 
 	void SetupFileWatch()
 	{

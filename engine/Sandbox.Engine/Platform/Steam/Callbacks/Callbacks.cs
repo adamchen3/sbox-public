@@ -47,6 +47,12 @@ internal static class Callbacks
 			IMenuDll.Current?.OnSteamGameJoinRequested( connect );
 	}
 
+	internal static void GameServerChangeRequested( string server, string password )
+	{
+		if ( SteamClient.IsValid )
+			IMenuDll.Current?.OnSteamGameServerChangeRequested( server, password );
+	}
+
 	internal static void GameLobbyJoinRequested( ulong lobbyId )
 	{
 		if ( SteamClient.IsValid )
@@ -146,6 +152,8 @@ internal static class Callbacks
 	internal static bool ShouldAcceptConnection( HSteamListenSocket socket, HSteamNetConnection connection ) => SteamNetwork.ShouldAcceptConnection( socket, connection );
 
 	internal static void Disconnected( HSteamNetConnection connection, int reasonCode, string reasonString ) => SteamNetwork.OnDisconnection( connection, reasonCode, reasonString );
+
+	internal static bool ShouldAcceptSession( ulong steamId ) => LobbyManager.ShouldAcceptSession( steamId );
 
 	internal static void MessagingSessionAccepted( ulong steamId ) => SteamNetwork.OnSessionAccepted( steamId );
 

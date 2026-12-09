@@ -39,7 +39,7 @@ namespace Sandbox.UI
 				if ( _textBlock is null )
 					return;
 
-				if ( _textBlock.ShouldDrawSelection == Selectable && value )
+				if ( _textBlock.ShouldDrawSelection == (Selectable && value) )
 					return;
 
 				_textBlock.ShouldDrawSelection = Selectable && value;
@@ -141,13 +141,14 @@ namespace Sandbox.UI
 				else
 				{
 					size = _textBlock.Measure( width, height );
+					if ( _textBlock.NeedsFinalLayout ) SetNeedsFinalLayout();
 				}
 
 				return size;
 			}
 			catch ( System.Exception e )
 			{
-				NativeEngine.EngineGlobal.Plat_MessageBox( e.Message, e.StackTrace );
+				Log.Warning( e );
 				return default;
 			}
 		}
@@ -500,6 +501,30 @@ namespace Sandbox.UI
 			if ( clipsBackgroundToText ) return;
 
 			_textBlock?.Draw( painter, CachedOverrideBlendMode, ComputedStyle, TextLayoutRect, CachedRenderOpacity );
+		}
+
+		internal override bool TryGetDrawKey( out DrawKey key )
+		{
+			key = default;
+			if ( !IsDrawnBy( typeof( Label ) ) ) return false;
+
+			// Drawing nothing of its own is still a drawing: say which way, so a switch between them shows
+			if ( LayoutTree?.IsInlineParticipant == true || clipsBackgroundToText || _textBlock is null )
+			{
+				key = new DrawKey( null, (clipsBackgroundToText ? 1 : 0) | (_textBlock is null ? 2 : 0), default, default );
+				return true;
+			}
+
+			return _textBlock.TryGetDrawKey( TextLayoutRect, out key );
+		}
+
+		internal override bool DrawKeyHolds( in DrawKey drawn )
+		{
+			// A label drawing its text block, as TryGetDrawKey has it: compared in place
+			if ( drawn.Source is not null && _textBlock is { } block && !clipsBackgroundToText && IsDrawnBy( typeof( Label ) ) && LayoutTree?.IsInlineParticipant != true )
+				return block.DrawKeyHolds( TextLayoutRect, in drawn );
+
+			return base.DrawKeyHolds( in drawn );
 		}
 
 		internal override bool TryGetContentBounds( out Rect bounds )

@@ -3,6 +3,8 @@ using System.IO;
 using Sandbox.Engine;
 using Sandbox.Resources;
 using Sandbox.UI;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace TextureTests;
 
@@ -128,6 +130,41 @@ public class TextureTest
 			first.Dispose();
 			second.Dispose();
 		}
+	}
+
+	[TestMethod]
+	public async Task CancelingOneTextureWaitDoesNotCancelTheReplacement()
+	{
+		using var texture = Texture.Create( 1, 1 ).Finish();
+		var replacement = new TaskCompletionSource<Texture>();
+		var loading = texture.ReplacementAsync( replacement.Task );
+		using var cancellation = new CancellationTokenSource();
+		var canceled = texture.WhenLoaded( cancellation.Token );
+		var waiting = texture.WhenLoaded();
+
+		Assert.IsFalse( texture.IsLoaded );
+		cancellation.Cancel();
+		await Assert.ThrowsExceptionAsync<TaskCanceledException>( async () => await canceled );
+		Assert.IsFalse( waiting.IsCompleted );
+
+		replacement.SetResult( null );
+		await loading;
+		await waiting;
+		Assert.IsTrue( texture.IsLoaded );
+	}
+
+	[TestMethod]
+	public async Task AFailedReplacementCompletesTextureWaiters()
+	{
+		using var texture = Texture.Create( 1, 1 ).Finish();
+		var replacement = new TaskCompletionSource<Texture>();
+		var loading = texture.ReplacementAsync( replacement.Task );
+		var waiting = texture.WhenLoaded();
+		replacement.SetException( new InvalidOperationException( "texture load failed" ) );
+
+		await Assert.ThrowsExceptionAsync<InvalidOperationException>( async () => await loading );
+		await Assert.ThrowsExceptionAsync<InvalidOperationException>( async () => await waiting );
+		Assert.IsTrue( texture.IsLoaded, "Loading has finished even when no replacement was available." );
 	}
 
 	[TestMethod]
@@ -348,6 +385,29 @@ public class TextureTest
 		Assert.ThrowsException<ArgumentException>( () =>
 		{
 			texture.GetPixels3D( (0, 0, 0, -1, -1, -1), 0, buffer.AsSpan(), ImageFormat.RGBA8888 );
+		} );
+	}
+
+	[TestMethod]
+	public void GetPixels3DRefusesToOverrunDestination()
+	{
+		using var texture = Texture.CreateVolume( 8, 8, 4 ).Finish();
+
+		// A destination smaller than the box: nothing scales, so it can't be read
+		Assert.ThrowsException<Exception>( () =>
+		{
+			texture.GetPixels3D( (0, 0, 0, 8, 8, 4), 0, new Color32[8 * 4].AsSpan(), ImageFormat.RGBA8888, (8, 1, 0) );
+		} );
+
+		// An element wider than a slice: four 4-byte slices don't fit in one long
+		Assert.ThrowsException<ArgumentException>( () =>
+		{
+			texture.GetPixels3D( (0, 0, 0, 1, 1, 4), 0, new long[1].AsSpan(), ImageFormat.RGBA8888 );
+		} );
+
+		Assert.ThrowsException<Exception>( () =>
+		{
+			texture.GetPixels3D( (0, 0, 0, 1, 1, 1), -1, new Color32[1].AsSpan(), ImageFormat.RGBA8888 );
 		} );
 	}
 

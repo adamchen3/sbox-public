@@ -1,4 +1,6 @@
 using Sandbox.UI;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Sandbox;
 
@@ -43,6 +45,9 @@ public interface ICleanupEvents : ISceneEvent<ICleanupEvents>
 /// </summary>
 internal sealed class CleanupSystem : GameObjectSystem<CleanupSystem>, ISceneLoadingEvents, ISceneStartup
 {
+	// Match the scene compiler's depth limit for nested map objects.
+	private static readonly JsonSerializerOptions SnapshotJsonOptions = new( JsonSerializerOptions.Default ) { MaxDepth = 512 };
+
 	/// <summary>
 	/// Set of GameObjects that existed in the original scene baseline.
 	/// </summary>
@@ -169,7 +174,7 @@ internal sealed class CleanupSystem : GameObjectSystem<CleanupSystem>, ISceneLoa
 		var serialized = restorable ? go.Serialize() : null;
 		if ( serialized is not null )
 		{
-			_baselineObjectData[go.Id] = serialized.ToJsonString();
+			_baselineObjectData[go.Id] = serialized.ToJsonString( SnapshotJsonOptions );
 		}
 
 		foreach ( var child in go.Children?.ToArray() ?? [] )
@@ -189,6 +194,9 @@ internal sealed class CleanupSystem : GameObjectSystem<CleanupSystem>, ISceneLoa
 		if ( go.Components.Get<Player>( true ) is not null )
 			return true;
 
+		if ( go.Components.Get<PlayerObserver>( true ) is not null )
+			return true;
+
 		if ( go.Components.Get<PlayerData>( true ) is not null )
 			return true;
 
@@ -196,6 +204,8 @@ internal sealed class CleanupSystem : GameObjectSystem<CleanupSystem>, ISceneLoa
 		while ( parent is not null && parent != go.Scene )
 		{
 			if ( parent.Components.Get<Player>( true ) is not null )
+				return true;
+			if ( parent.Components.Get<PlayerObserver>( true ) is not null )
 				return true;
 			if ( parent.Components.Get<PlayerData>( true ) is not null )
 				return true;
@@ -228,7 +238,7 @@ internal sealed class CleanupSystem : GameObjectSystem<CleanupSystem>, ISceneLoa
 		var objectsToRemove = new List<GameObject>();
 		var existingBaselineIds = new HashSet<Guid>();
 
-		foreach ( var go in Scene.GetAllObjects( true ) )
+		foreach ( var go in Scene.GetAllObjects( false ) )
 		{
 			if ( !go.IsValid() )
 				continue;
@@ -280,8 +290,8 @@ internal sealed class CleanupSystem : GameObjectSystem<CleanupSystem>, ISceneLoa
 
 			try
 			{
-				var json = System.Text.Json.Nodes.JsonNode.Parse( kvp.Value );
-				if ( json is System.Text.Json.Nodes.JsonObject jso )
+				var json = JsonNode.Parse( kvp.Value, documentOptions: new JsonDocumentOptions { MaxDepth = SnapshotJsonOptions.MaxDepth } );
+				if ( json is JsonObject jso )
 				{
 					var restored = new GameObject();
 					restored.Deserialize( jso );
@@ -316,7 +326,7 @@ internal sealed class CleanupSystem : GameObjectSystem<CleanupSystem>, ISceneLoa
 	{
 		if ( !HasBaseline ) return;
 
-		foreach ( var go in Scene.GetAllObjects( true ).ToArray() )
+		foreach ( var go in Scene.GetAllObjects( false ).ToArray() )
 		{
 			if ( !go.IsValid() || go.IsNetworkRoot || !IsSpawned( go ) ) continue;
 
@@ -400,7 +410,7 @@ internal sealed class CleanupSystem : GameObjectSystem<CleanupSystem>, ISceneLoa
 	{
 		Assert.True( Networking.IsHost, "Only the host may call this method!" );
 
-		var removable = Game.ActiveScene.GetAllComponents<Ownable>()
+		var removable = Game.ActiveScene.GetComponentsInChildren<Ownable>( true )
 			.Where( o => o.Owner == caller )
 			.Select( o => o.GameObject )
 			.ToList();

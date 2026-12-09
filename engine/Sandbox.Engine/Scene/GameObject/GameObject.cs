@@ -340,7 +340,12 @@ public partial class GameObject : IJsonConvert, IComponentLister, BytePack.ISeri
 		//
 		// Let components react to this
 		//
-		Components.ForEach( "OnParentChanged", false, c => c.OnParentChangedInternal( oldParent, parent ) );
+		if ( Components.Count > 0 )
+		{
+			var previousParent = oldParent;
+			var newParent = parent;
+			Components.ForEach( "OnParentChanged", false, c => c.OnParentChangedInternal( previousParent, newParent ) );
+		}
 
 		// We should tell our children and they should tell their children, propogate it down
 		// as like a OnHierarchyChanged or something
@@ -384,39 +389,6 @@ public partial class GameObject : IJsonConvert, IComponentLister, BytePack.ISeri
 			}
 		}
 	}
-
-	/// <summary>
-	/// Like the above, but faster, no allocations
-	/// </summary>
-	internal unsafe void ForEachChildFast<T>( string name, bool includeDisabled, delegate*< GameObject, ref T, void > action, ref T data ) where T : struct
-	{
-		for ( int i = Children.Count - 1; i >= 0; i-- )
-		{
-			if ( i >= Children.Count )
-				continue;
-
-			var c = Children[i];
-
-			if ( c is null )
-			{
-				Children.RemoveAt( i );
-				continue;
-			}
-
-			if ( !includeDisabled && !c.Active )
-				continue;
-
-			try
-			{
-				action( c, ref data );
-			}
-			catch ( System.Exception e )
-			{
-				Log.Warning( e, $"Exception when calling {name} on {c}: {e.Message}" );
-			}
-		}
-	}
-
 
 	/// <summary>
 	/// Should be called whenever we change anything that we suspect might

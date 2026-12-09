@@ -181,9 +181,9 @@ internal static partial class PackageManager
 				throw new WebException( $"Unable to download package '{Package.FullIdent}'" );
 			}
 
-			// Before anything can load them: recompile shaders an older engine compiled
-			if ( ContentFileSystem is PackageFileSystem downloaded )
-				await Sandbox.Engine.Shaders.ShaderUpgrade.UpgradeAsync( downloaded.Redirect, Package.Title, token );
+			// Its shaders an older engine compiled start compiling now, behind the loading screen; the mount doesn't wait
+			// (a Workshop-backed package's started as its item mounted)
+			if ( ContentFileSystem is PackageFileSystem downloaded ) PackageShaderWarmup.Start( downloaded.Redirect, Package.Title );
 
 			//
 			// Mount downloaded filesystem as our main filesystem
@@ -461,7 +461,8 @@ internal static partial class PackageManager
 
 					// Create a compiler for it
 					var compiler = group.GetOrCreateCompiler( archive.CompilerName );
-					compiler.UpdateFromArchive( archive );
+					Project.ConfigureAssemblyCache( compiler );
+					compiler.UpdateFromArchive( archive, bytes );
 					LoadingScreen.Subtitle = System.IO.Path.GetFileName( file );
 					await Task.Yield();
 				}

@@ -121,7 +121,8 @@ public sealed partial class MeshComponent : Collider, ExecuteInEditor, ITintable
 			field = value;
 			if ( _sceneObject.IsValid() )
 			{
-				_sceneObject.Flags.CastShadows = RenderType == ShadowRenderType.On || RenderType == ShadowRenderType.ShadowsOnly;
+				_sceneObject.Flags.CastShadows = RenderType != ShadowRenderType.Off;
+				_sceneObject.Flags.CastShadowsTwoSided = RenderType == ShadowRenderType.TwoSided;
 				_sceneObject.Flags.ExcludeGameLayer = RenderType == ShadowRenderType.ShadowsOnly;
 			}
 		}
@@ -379,7 +380,7 @@ public sealed partial class MeshComponent : Collider, ExecuteInEditor, ITintable
 		}
 
 		var model = Model;
-		if ( _builtMesh != Mesh || Mesh?.IsDirty == true || Mesh?.IsLightmapDirty == true || model is null )
+		if ( _builtMesh != Mesh || Mesh?.IsDirty == true || Mesh?.IsLightmapDirty == true || !model.IsValid() )
 			model = Mesh?.Rebuild( Collision );
 		else
 		{
@@ -396,6 +397,9 @@ public sealed partial class MeshComponent : Collider, ExecuteInEditor, ITintable
 	void SetModel( Model model )
 	{
 		_builtCollision = Collision;
+
+		if ( !model.IsValid() )
+			model = null;
 
 		if ( Model != model )
 		{
@@ -441,7 +445,8 @@ public sealed partial class MeshComponent : Collider, ExecuteInEditor, ITintable
 		_sceneObject.ColorTint = Color;
 		if ( RenderOrder != 0 ) _sceneObject.Attributes.Set( "RenderOrder", RenderOrder );
 		if ( DisabledInLowQuality ) _sceneObject.Flags.SetFlag( Rendering.SceneObjectFlags.DisabledInLowQuality, true );
-		_sceneObject.Flags.CastShadows = RenderType == ShadowRenderType.On || RenderType == ShadowRenderType.ShadowsOnly;
+		_sceneObject.Flags.CastShadows = RenderType != ShadowRenderType.Off;
+		_sceneObject.Flags.CastShadowsTwoSided = RenderType == ShadowRenderType.TwoSided;
 		_sceneObject.Flags.ExcludeGameLayer = RenderType == ShadowRenderType.ShadowsOnly;
 		UpdateLightmap();
 	}

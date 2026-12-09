@@ -42,7 +42,9 @@ To profile something you trigger with other tools, wrap it in `profiler_start` a
 (0 means the latest): `profiler_frames` (slowest first, each with a `SpanIndex`), `profiler_call_tree`
 (`spanIndex`: children with self time and % of root), `profiler_scopes` (`query` by name or source
 file: percentiles and slowest instances) and `profiler_timeline` (raw instances by `threadKey`,
-`startMs`/`endMs`, `minMs`). `profiler_save`, `profiler_load` and `profiler_files` manage `.sprof`
+`startMs`/`endMs`, `minMs`). `profiler_network` lists the messages sent and received in a
+`startMs`/`endMs` window by name, count and bytes; `Network.HandleMessage` scopes, labelled by
+type, show what handling them cost. `profiler_save`, `profiler_load` and `profiler_files` manage `.sprof`
 files; `streamToDisk` writes the scopes to one past the in-memory limit, loaded in windows with `startMs`/`durationMs`.
 `profiler_compare` (`baselineId`, `candidateId`) puts two captures side by side, also loaded ones: frame stats, the profile scopes
 whose self time per frame grew or shrank most (work inside complete frames), GPU busy time, and allocation and GC changes. Record both the same way, warmed up.
@@ -59,6 +61,8 @@ registers.
 `set_game_object`, `delete_game_object`, `add_component`, `set_component`, `remove_component`,
 `get_selection`, `set_selection`, `spawn_model`, `spawn_models`, `scene_trace`, `undo`, `redo`,
 `get_editor_camera`, `set_editor_camera`, `editor_camera_screenshot`, `camera_screenshot`.
+
+`export_meshes` writes editable meshes to an absolute OBJ, FBX or DMX path. Pass game object IDs from `scene_tree`, or omit `ids` to export the editor selection. Existing files require `overwrite: true`.
 
 **`scenefile`** — scene tabs. `open_scene`, `switch_scene`, `save_scene`, `close_scene`.
 

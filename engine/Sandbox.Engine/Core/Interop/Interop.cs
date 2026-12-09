@@ -52,6 +52,65 @@ internal unsafe static partial class Interop
 	}
 
 	/// <summary>
+	/// As <see cref="GetString(IntPtr)"/>, for the short names native passes again and again (animation events' types and
+	/// attachments): the same text gives the same string, from a small per-thread cache, so a repeat allocates nothing.
+	/// </summary>
+	public static string GetCachedString( IntPtr pointer )
+	{
+		if ( pointer == IntPtr.Zero )
+			return null;
+
+		var span = MemoryMarshal.CreateReadOnlySpanFromNullTerminated( (byte*)pointer );
+		if ( span.Length > CachedStringBytes )
+		{
+			if ( span.Length >= maxNativeString )
+			{
+				Log.Warning( "Really long, or really invalid string detected" );
+				return null;
+			}
+
+			return Encoding.UTF8.GetString( span );
+		}
+
+		return GetCachedString( span );
+	}
+
+	/// <summary>
+	/// As <see cref="GetCachedString(IntPtr)"/>, for exactly the supplied number of UTF-8 bytes.
+	/// </summary>
+	public static string GetCachedString( IntPtr pointer, int byteLen )
+	{
+		if ( pointer == IntPtr.Zero || byteLen < 0 )
+			return null;
+
+		return GetCachedString( new ReadOnlySpan<byte>( (byte*)pointer, byteLen ) );
+	}
+
+	static string GetCachedString( ReadOnlySpan<byte> span )
+	{
+		if ( span.IsEmpty )
+			return string.Empty;
+		if ( span.Length > CachedStringBytes )
+			return Encoding.UTF8.GetString( span );
+
+		var cache = cachedStrings ??= new CachedString[CachedStrings];
+		for ( int i = 0; i < cache.Length; i++ )
+		{
+			if ( cache[i].Utf8 is { } utf8 && span.SequenceEqual( utf8 ) ) return cache[i].Text;
+		}
+
+		var text = Encoding.UTF8.GetString( span );
+		cache[cachedStringNext] = new CachedString( span.ToArray(), text );
+		cachedStringNext = (cachedStringNext + 1) % CachedStrings;
+		return text;
+	}
+
+	const int CachedStrings = 64, CachedStringBytes = 64;
+	readonly record struct CachedString( byte[] Utf8, string Text );
+	[ThreadStatic, SkipHotload] static CachedString[] cachedStrings;
+	[ThreadStatic, SkipHotload] static int cachedStringNext;
+
+	/// <summary>
 	/// Decode exactly the supplied number of UTF-8 bytes, including embedded null characters.
 	/// </summary>
 	public static string GetString( IntPtr pointer, int byteLen )
@@ -81,10 +140,13 @@ internal unsafe static partial class Interop
 	/// </summary>
 	public static string GetWString( IntPtr pointer, int byteLen )
 	{
-		if ( pointer == IntPtr.Zero || byteLen <= 0 )
+		if ( pointer == IntPtr.Zero || byteLen < 0 )
 			return null;
 
-		return Marshal.PtrToStringUni( pointer, byteLen );
+		if ( byteLen == 0 )
+			return string.Empty;
+
+		return Marshal.PtrToStringUni( pointer, byteLen / sizeof( char ) );
 	}
 
 	public unsafe ref struct InteropString
@@ -111,7 +173,7 @@ internal unsafe static partial class Interop
 				return;
 
 			// UTF8 is at most 3 bytes per char, so this guarantees a fit without counting first
-			if ( str.Length * 3 + 1 <= buffer.Length )
+			if ( (long)str.Length * 3 + 1 <= buffer.Length )
 			{
 				UseBuffer( str, buffer );
 				return;
@@ -167,7 +229,7 @@ internal unsafe static partial class Interop
 	{
 		try
 		{
-			log.Error( e, e.Message );
+			log.Error( e, $"{ClassName}.{MethodName}: {e.Message}" );
 		}
 		catch ( Exception e2 )
 		{
@@ -178,9 +240,10 @@ internal unsafe static partial class Interop
 
 	internal static void NativeAssemblyLoadFailed( string libraryName )
 	{
-		string errorMessage = $"Failed to load native library '{libraryName}'. Error Code: {Marshal.GetLastWin32Error()}/{Marshal.GetLastSystemError()}";
+		int errorCode = Marshal.GetLastSystemError();
+		string errorMessage = $"Failed to load native library '{libraryName}'. Error Code: {errorCode}";
 
-		throw new NativeAssemblyLoadException( errorMessage, Marshal.GetLastWin32Error() );
+		throw new NativeAssemblyLoadException( errorMessage, errorCode );
 	}
 
 	/// <summary>
