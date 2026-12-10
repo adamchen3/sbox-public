@@ -70,7 +70,10 @@ public partial class Texture
 				throw new InvalidOperationException( $"Buffer isn't big enough {bitmap.ByteCount} != {targetMemoryRequired}" );
 
 			bool premultiplied = Flags.HasFlag( TextureFlags.PremultipliedAlpha );
-			if ( premultiplied ) scratch = ArrayPool<byte>.Shared.Rent( bitmap.ByteCount );
+			if ( premultiplied )
+			{
+				scratch = RentCleared( bitmap.ByteCount );
+			}
 			var data = scratch is null ? bitmap.GetBuffer() : scratch.AsSpan( 0, bitmap.ByteCount );
 			fixed ( byte* pData = data )
 			{
@@ -161,6 +164,15 @@ public partial class Texture
 			throw new ArgumentOutOfRangeException( nameof( mip ) );
 	}
 
+	// Block-compressed sizes count blocks while the copy writes texels, so the size check would let it run past the destination
+	private static bool HasTexelSize( ImageFormat format ) => GetImageFormatSize( format, 4, 4 ) == 16 * GetImageFormatSize( format, 1, 1 );
+
+	private static void ThrowIfNoTexelSize( ImageFormat format )
+	{
+		if ( !HasTexelSize( format ) )
+			throw new ArgumentException( $"Can't read pixels as block-compressed format {format}", "dstFormat" );
+	}
+
 	private static int GetImageFormatSize( ImageFormat format, int width, int height )
 	{
 		if ( width <= 0 || height <= 0 ) throw new ArgumentException( "Width and height must be positive" );
@@ -206,6 +218,8 @@ public partial class Texture
 
 		if ( dstSize.X > srcRect.Width || dstSize.Y > srcRect.Height )
 			throw new ArgumentException( $"{nameof( dstSize )} can't be larger than {nameof( srcRect )}" );
+
+		ThrowIfNoTexelSize( dstFormat );
 
 		var dstStrideBytes = GetImageFormatSize( dstFormat, dstSize.X, 1 );
 		if ( dstStrideBytes <= 0 )
@@ -281,6 +295,8 @@ public partial class Texture
 		if ( !SandboxedUnsafe.IsAcceptablePod<T>() )
 			throw new ArgumentException( $"{nameof( T )} must be a POD type" );
 
+		ThrowIfNoTexelSize( dstFormat );
+
 		long formatSize = GetImageFormatSize( dstFormat );
 		long strideBytes = (long)dstStride * pixelByteSize;
 		long rowEndBytes = ((long)dstRect.X + dstRect.W) * formatSize;
@@ -346,6 +362,8 @@ public partial class Texture
 
 		if ( !SandboxedUnsafe.IsAcceptablePod<T>() )
 			throw new ArgumentException( $"{nameof( T )} must be a POD type" );
+
+		ThrowIfNoTexelSize( dstFormat );
 
 		var sliceSize = GetImageFormatSize( dstFormat, dstSize.X, dstSize.Y );
 		if ( sliceSize <= 0 )
@@ -485,13 +503,14 @@ public partial class Texture
 			throw new ArgumentException( $"{nameof( T )} must be a POD type" );
 
 		if ( dstFormat == ImageFormat.Default ) dstFormat = ImageFormat;
+		if ( dstFormat != ImageFormat ) ThrowIfNoTexelSize( dstFormat );
 
 		AsyncGPUReadback.ReadTextureAsync( this, ( readData, readFormat, readMip, readWidth, readHeight, doneWithData ) =>
 		{
 			if ( dstFormat != readFormat )
 			{
 				int dstSize = GetImageFormatSize( dstFormat, readWidth, readHeight );
-				byte[] dstBuffer = ArrayPool<byte>.Shared.Rent( dstSize );
+				byte[] dstBuffer = RentCleared( dstSize );
 				try
 				{
 					ConvertImageDataTo( readData, readFormat, dstBuffer.AsSpan(), dstFormat, readWidth, readHeight );
@@ -547,6 +566,7 @@ public partial class Texture
 			throw new ArgumentException( $"{nameof( T )} must be a POD type" );
 
 		if ( dstFormat == ImageFormat.Default ) dstFormat = ImageFormat;
+		if ( dstFormat != ImageFormat ) ThrowIfNoTexelSize( dstFormat );
 
 		var sliceSize = GetImageFormatSize( dstFormat, srcBox.Width, srcBox.Height );
 		if ( sliceSize <= 0 )
@@ -555,7 +575,7 @@ public partial class Texture
 		var totalBytes = checked(sliceSize * srcBox.Depth);
 
 		// Create final buffer to hold all slices
-		byte[] resultBuffer = ArrayPool<byte>.Shared.Rent( totalBytes );
+		byte[] resultBuffer = RentCleared( totalBytes );
 
 		var completedSlices = 0;
 		// Process each slice asynchronously
@@ -624,7 +644,7 @@ public partial class Texture
 			{
 				if ( dstFormat != readFormat )
 				{
-					converted = ArrayPool<byte>.Shared.Rent( bitmap.ByteCount );
+					converted = RentCleared( bitmap.ByteCount );
 					var pixels = converted.AsSpan( 0, bitmap.ByteCount );
 					ConvertImageDataTo( readData, readFormat, pixels, dstFormat, width, height );
 					bitmap.SetPixelData( pixels, premultiplied );
@@ -658,6 +678,14 @@ public partial class Texture
 	/// <summary>
 	/// Converts image data from one format to another and writes to an existing buffer.
 	/// </summary>
+	// The process-wide pool hands back old data, and any part a readback doesn't fill reaches game code
+	internal static byte[] RentCleared( int size )
+	{
+		var buffer = ArrayPool<byte>.Shared.Rent( size );
+		buffer.AsSpan( 0, size ).Clear();
+		return buffer;
+	}
+
 	internal static unsafe void ConvertImageDataTo(
 		ReadOnlySpan<byte> srcData,
 		ImageFormat srcFormat,
@@ -672,7 +700,8 @@ public partial class Texture
 		fixed ( byte* srcPtr = srcData )
 		fixed ( byte* dstPtr = dstBuffer )
 		{
-			if ( !ImageLoader.ConvertImageFormat(
+			// The conversion writes rows of texels, which a block-compressed destination doesn't have
+			if ( !HasTexelSize( dstFormat ) || !ImageLoader.ConvertImageFormat(
 				(IntPtr)srcPtr, srcFormat,
 				(IntPtr)dstPtr, dstFormat,
 				width, height,
