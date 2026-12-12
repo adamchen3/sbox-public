@@ -2800,8 +2800,9 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		var (texture, mip) = value;
 		if ( texture is null ) return;
 		loweredTextures++;
-		if ( mip < 0 ) lowered.SetById( binding.Id, BoundTextureOf( texture ) );
-		else lowered.SetById( binding.Id, context.View( BoundTextureOf( texture ), mip ) );
+		var bound = BoundTextureOf( texture );
+		if ( mip < 0 ) lowered.SetById( binding.Id, bound );
+		else lowered.SetById( binding.Id, context.View( bound, Math.Min( mip, Math.Max( gpu.InfoOf( bound ).Mips, 1 ) - 1 ) ) );
 	}
 
 	ShaderFile Require( Material material ) => ShaderOf( material ) ?? throw new NotSupportedException( $"{material} has no compiled shader Borealis.Vulkan can load" );
@@ -3385,14 +3386,15 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		var from = SampledTextureOf( source );
 		EngineWrites( destination );
 		var to = TextureOf( destination );
+
+		// A streamed texture's image can hold fewer mips than the texture describes
+		gpu.CheckCopy( from, sourceMip, sourceSlice, to, destinationMip, destinationSlice );
 		if ( sourceMip == destinationMip && sourceSlice == 0 && destinationSlice == 0 )
 		{
 			context.CopyTexture( from, to, sourceMip );
 			return;
 		}
 
-		if ( sourceSlice >= ArrayLayersOf( gpu.InfoOf( from ) ) || destinationSlice >= ArrayLayersOf( gpu.InfoOf( to ) ) )
-			throw new ArgumentOutOfRangeException( nameof( sourceSlice ), "Copies between array slices the textures don't have" );
 		context.CopyTexture( from, sourceMip, sourceSlice, to, destinationMip, destinationSlice );
 	}
 

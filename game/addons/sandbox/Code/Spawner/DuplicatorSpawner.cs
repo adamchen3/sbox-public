@@ -28,6 +28,7 @@ public sealed class DuplicatorSpawner : ISpawner
 	private BuilderDupe.Contents _builderBlocks;
 	private (BuilderShapeKey Key, BBox Bounds)?[] _previewBlocks;
 	private ObjectInspection _inspection;
+	internal LimitsSystem.DupeLimitCounts LimitCounts { get; set; }
 
 	internal IDisposable InspectSerializedObjects()
 	{
@@ -313,13 +314,19 @@ public sealed class DuplicatorSpawner : ISpawner
 		switch ( node )
 		{
 			case JsonObject obj:
-				foreach ( var (_, child) in obj ) CollectOutside( child, own, scene, outside );
+				foreach ( var (key, child) in obj )
+				{
+					// A prefab instance patch addresses the prefab's own objects by IdValue, never ours to drop
+					if ( key == "IdValue" ) continue;
+					CollectOutside( child, own, scene, outside );
+				}
 				break;
 			case JsonArray array:
 				foreach ( var child in array ) CollectOutside( child, own, scene, outside );
 				break;
 			case JsonValue value when value.TryGetValue<Guid>( out var id ) && id != Guid.Empty && !own.Contains( id ):
-				if ( scene.Directory.FindByGuid( id ) is not null || scene.Directory.FindComponentByGuid( id ) is not null )
+				// The directory also finds objects in cached prefab scenes, which aren't anyone's to reach into
+				if ( scene.Directory.FindByGuid( id )?.Scene == scene || scene.Directory.FindComponentByGuid( id )?.Scene == scene )
 					outside.Add( value );
 				break;
 		}
