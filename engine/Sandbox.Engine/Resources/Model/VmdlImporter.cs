@@ -1,20 +1,15 @@
 using Borealis.Source2.Materials;
 using Borealis.Source2.Models;
 using System.IO;
+using ColorFormat = Borealis.Source2.Models.ColorFormat;
 
 namespace Sandbox;
 
 internal static partial class VmdlImporter
 {
-	internal static Model Load( string name, byte[] bytes, Func<string, byte[]> readResource, Func<string, Material> resolveMaterial )
-	{
-		ThreadSafe.AssertIsMainThread();
-		return Prepare( name, bytes, readResource, resolveMaterial ).Last();
-	}
-
 	// Decode the resource and its dependencies on a worker. Native meshes, surfaces and
 	// materials are only touched when the caller publishes the model on the main thread.
-	internal static IEnumerable<Model> Prepare( string name, byte[] bytes, Func<string, byte[]> readResource, Func<string, Material> resolveMaterial )
+	internal static IEnumerable<Model> Prepare( string name, byte[] bytes, Func<string, byte[]> readResource, Func<string, Material> resolveMaterial, Func<uint, Surface> resolveSurface = null )
 	{
 		ArgumentNullException.ThrowIfNull( resolveMaterial );
 		var bodies = new List<Dictionary<string, object>>();
@@ -37,22 +32,22 @@ internal static partial class VmdlImporter
 			}
 		}
 
-		return CreateSteps( name, file, import, bodies, draws, resolveMaterial );
+		return CreateSteps( name, file, import, bodies, draws, resolveMaterial, resolveSurface );
 	}
 
 	// Null marks a safe pause between native operations. The last step returns the complete model.
 	static IEnumerable<Model> CreateSteps( string name, ModelFile file, ModelFile.ImportData import,
 		List<Dictionary<string, object>> bodies, List<(string Material, Action<ModelBuilder, Material> Add)> draws,
-		Func<string, Material> resolveMaterial )
+		Func<string, Material> resolveMaterial, Func<uint, Surface> resolveSurface )
 	{
 		ThreadSafe.AssertIsMainThread();
 		var builder = Model.Builder.WithName( name );
-		int bodyCount = 0;
+		int bodyCount = 0, surfaceOffset = 0;
 		Dictionary<int, Vector3> massCenters = null;
 		Dictionary<string, string> clothParents = null;
 		foreach ( var body in bodies )
 		{
-			bodyCount += AddPhysics( builder, body, bodyCount, ref massCenters );
+			bodyCount += AddPhysics( builder, body, bodyCount, ref massCenters, resolveSurface, ref surfaceOffset );
 			ReadClothParents( body, ref clothParents );
 			yield return null;
 		}
@@ -101,7 +96,7 @@ internal static partial class VmdlImporter
 				parentName );
 		}
 
-		var hitboxProperties = AddHitboxes( builder, import.HitboxSets );
+		var hitboxProperties = AddHitboxes( builder, import.HitboxSets, resolveSurface );
 
 		yield return null;
 		foreach ( var (path, add) in draws )
@@ -215,6 +210,11 @@ internal static partial class VmdlImporter
 			}
 
 			var rows = DrawVertices( data, vb.Stride, draw.BaseVertex, count, padding, sparse );
+			if ( source.BoneWeightCount > 4 && vb.Find( "BLENDINDICES" ) is not null )
+			{
+				vb = ReduceBoneWeights( vb, rows.Span );
+				rows = vb.Data;
+			}
 			streams.Add( (vb, rows) );
 			if ( trace && vb.Find( "POSITION" ) is { } position )
 			{
@@ -232,7 +232,7 @@ internal static partial class VmdlImporter
 			var mesh = new Mesh( source.Name, material, primitive ) { Bounds = new BBox( source.Mins, source.Maxs ) };
 			if ( bones.Length > 0 )
 			{
-				mesh.Buffers.BoneWeightCount = source.BoneWeightCount;
+				mesh.Buffers.BoneWeightCount = Math.Min( source.BoneWeightCount, 4 );
 				mesh.Buffers.BonePalette = bones;
 			}
 			mesh.Buffers.CompiledMorphs = morphs;
@@ -245,7 +245,57 @@ internal static partial class VmdlImporter
 		};
 	}
 
-	static ReadOnlyMemory<byte> DrawVertices( ReadOnlyMemory<byte> data, int stride, int first, int count, int padding, List<int> sparse )
+	// Source 2 packs eight byte weights into one ushort4 and eight indices into a ushort4 or uint4.
+	// The vertex cache consumes four influences. Keep the strongest pairs and make their bytes sum to 255.
+	internal static MeshVertexBuffer ReduceBoneWeights( MeshVertexBuffer source, ReadOnlySpan<byte> rows )
+	{
+		if ( source.Find( "BLENDINDICES" ) is not { } indices || source.Find( "BLENDWEIGHT" ) is not { Format: ColorFormat.R16G16B16A16_UNORM } weights )
+			throw new InvalidDataException( "Missing packed skinning fields" );
+
+		var indexSize = indices.Format switch
+		{
+			ColorFormat.R16G16B16A16_UINT or ColorFormat.R16G16B16A16_SINT => 1,
+			ColorFormat.R32G32B32A32_UINT or ColorFormat.R32G32B32A32_SINT => 2,
+			_ => throw new InvalidDataException( $"Unsupported packed bone indices {indices.Format}" )
+		};
+
+		var fields = source.Fields.ToArray();
+		fields[Array.IndexOf( fields, indices )] = indices with { Format = indexSize == 1 ? ColorFormat.R8G8B8A8_UINT : ColorFormat.R16G16B16A16_UINT };
+		fields[Array.IndexOf( fields, weights )] = weights with { Format = ColorFormat.R8G8B8A8_UNORM };
+
+		var data = rows.ToArray();
+		Span<int> best = stackalloc int[4];
+		for ( int offset = 0; offset < rows.Length; offset += source.Stride )
+		{
+			var vertex = rows.Slice( offset, source.Stride );
+			var input = vertex.Slice( weights.Offset, 8 );
+			for ( int i = 0; i < 8; i++ )
+			{
+				int j = Math.Min( i, 4 );
+				while ( j > 0 && input[i] > input[best[j - 1]] )
+				{
+					if ( j < 4 ) best[j] = best[j - 1];
+					j--;
+				}
+				if ( j < 4 ) best[j] = i;
+			}
+
+			var output = data.AsSpan( offset, source.Stride );
+			int total = Math.Max( 1, input[best[0]] + input[best[1]] + input[best[2]] + input[best[3]] );
+			int remaining = 255;
+			for ( int i = 3; i >= 0; i-- )
+			{
+				vertex.Slice( indices.Offset + best[i] * indexSize, indexSize ).CopyTo( output[(indices.Offset + i * indexSize)..] );
+				int weight = i == 0 ? remaining : (input[best[i]] * 255 + total / 2) / total;
+				output[weights.Offset + i] = (byte)weight;
+				remaining -= weight;
+			}
+		}
+
+		return new MeshVertexBuffer( data.Length / source.Stride, source.Stride, fields, data );
+	}
+
+	internal static ReadOnlyMemory<byte> DrawVertices( ReadOnlyMemory<byte> data, int stride, int first, int count, int padding, List<int> sparse )
 	{
 		if ( sparse is not null )
 		{
@@ -265,7 +315,7 @@ internal static partial class VmdlImporter
 		return padded;
 	}
 
-	static List<int> CompactIndices( int[] indices )
+	internal static List<int> CompactIndices( int[] indices )
 	{
 		var local = new Dictionary<int, int>();
 		var vertices = new List<int>();

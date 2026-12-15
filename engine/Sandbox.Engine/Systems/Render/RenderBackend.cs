@@ -76,6 +76,9 @@ internal abstract class RenderBackend
 	/// <summary>Forget what this device holds for an engine texture or buffer that's being disposed.</summary>
 	public virtual void Release( object resource ) { }
 
+	/// <summary>A compiled texture file was written over: forget what this device loaded from it, so the next load reads the new one.</summary>
+	public virtual void ForgetFile( string path ) { }
+
 	/// <summary>
 	/// A texture is drawn this frame at <paramref name="requiredMipSize"/> texels (<see cref="Texture.MarkUsed"/>): a device
 	/// that streams textures keeps the mips that cover it. Any thread.
@@ -223,6 +226,9 @@ internal abstract class RenderBackend
 
 	/// <summary>Where this device's sheet cache places sprite sheets (<see cref="SheetData"/>).</summary>
 	protected readonly SheetCache Sheets = new();
+
+	/// <summary>The generation of the placements returned by <see cref="SheetData"/>.</summary>
+	public int SheetGeneration => Sheets.Generation;
 
 	/// <summary>
 	/// <paramref name="texture"/>'s sheet data (<see cref="Texture.SequenceData"/>): where its sheet is in this device's sheet
